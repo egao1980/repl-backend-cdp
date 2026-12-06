@@ -15,6 +15,8 @@
     return null;
   };
   const util = builtin('util');
+  // Kept now: later code in the session cannot swap the check.
+  const isNamespace = util && util.types && util.types.isModuleNamespaceObject;
   const emit = (message) => {
     const f = globalThis[emitName];
     if (typeof f === 'function') f(JSON.stringify(message));
@@ -311,6 +313,10 @@
     scheduled: !!session, stdio, fmt, brief, keep, outcome, run,
     value: (token) => values.get(token),
     describe, arglist, names, globalNames, wrap, unwrap, tracedNames, load, info,
+    // An export of a module namespace object: reading it runs no code. Older
+    // V8 reports exports as accessors, so the look-up asks here.
+    isModule: (v) => !!(isNamespace && isNamespace(v)),
+    moduleExport: (v, name) => (isNamespace && isNamespace(v) ? v[name] : undefined),
   };
   Object.defineProperty(globalThis, KEY, { value: H, enumerable: false, configurable: true });
   return H;
