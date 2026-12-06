@@ -8,7 +8,7 @@ It talks to a running V8 over the Chrome DevTools Protocol (CDP):
 
 You get a REPL session with state, console output, interrupt and the real V8 debugger.
 
-Alpha quality. Tested with Node 26 and Chrome on macOS.
+Alpha quality. Tested with Node 22 and 26, and Chrome on macOS.
 
 ## Use
 
@@ -32,7 +32,10 @@ Attach to something that already runs:
 ;; node --inspect prints: Debugger listening on ws://127.0.0.1:9229/5f0c…
 (repl-connect (make-cdp-backend) :url "ws://127.0.0.1:9229/5f0c…")
 
-;; chrome --remote-debugging-port=9222: a page, or the browser endpoint (its first page)
+;; a page, or the browser endpoint (its first page). Start a browser for this with a
+;; profile of its own, so it stays away from your keychain and your everyday profile:
+;;   chrome --remote-debugging-port=9222 --user-data-dir=/tmp/cdp-profile \
+;;          --use-mock-keychain --password-store=basic --no-first-run
 (repl-connect (make-cdp-backend) :url "ws://127.0.0.1:9222/devtools/page/…")
 ```
 
@@ -123,6 +126,7 @@ cl-repo test
 
 - Needs `node` on PATH. Without it every test is skipped.
 - The browser test runs when Chrome, Chromium or Edge is found (or `CHROME_PATH` is set). Otherwise it is skipped.
+- The test browser is headless, has a temporary profile and is started with `--use-mock-keychain --password-store=basic` and the updater, sync and extensions off.
 
 ## License
 
