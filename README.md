@@ -8,7 +8,7 @@ It talks to a running V8 over the Chrome DevTools Protocol (CDP):
 
 You get a REPL session with state, console output, interrupt and the real V8 debugger.
 
-Alpha quality. Tested with Node 22 and 26, and Chrome on macOS.
+Alpha quality. Tested with Node 22, 24 and 26 (CI: Linux, macOS, Windows) and Chrome on macOS.
 
 ## Use
 
