@@ -1,0 +1,138 @@
+(in-package #:repl-backend-cdp/tests)
+
+;;; A browser page: Chrome, Chromium or Edge, when one is installed.
+
+(defun find-browser ()
+  (let ((env (uiop:getenv "CHROME_PATH")))
+    (or (and env (plusp (length env)) (probe-file env) env)
+        (find-if #'probe-file
+                 '("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+                   "/Applications/Chromium.app/Contents/MacOS/Chromium"
+                   "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"))
+        (some (lambda (name)
+                (multiple-value-bind (path found) (find-program name)
+                  (and found path)))
+              '("google-chrome" "google-chrome-stable" "chromium" "chromium-browser" "microsoft-edge")))))
+
+(defun browser-endpoint (profile)
+  "ws:// URL of the browser whose profile directory is PROFILE, once it is up."
+  (let* ((file (merge-pathnames "DevToolsActivePort" profile))
+         (lines (and (probe-file file)
+                     (handler-case (uiop:read-file-lines file)
+                       (file-error () nil))))
+         (port (and (>= (length lines) 2) (parse-integer (first lines) :junk-allowed t))))
+    (and port (plusp (length (second lines)))
+         (format nil "ws://127.0.0.1:~D~A" port (second lines)))))
+
+(defun call-with-browser-page (function)
+  (process-backend-uiop:use-uiop-process-backend)
+  (with-temporary-directory (directory)
+    (let* ((profile (uiop:ensure-directory-pathname (merge-pathnames "profile" directory)))
+           (process (process-protocol:launch
+                     (list (find-browser) "--headless=new" "--remote-debugging-port=0"
+                           (format nil "--user-data-dir=~A" (uiop:native-namestring profile))
+                           "--no-first-run" "--no-default-browser-check"
+                           "--disable-background-networking" "--disable-sync" "about:blank")
+                     :output (merge-pathnames "browser.log" directory) :error-output :output
+                     :process-group (and (process-protocol:supports-p :process-group) t))))
+      (unwind-protect
+           (progn
+             (ok (wait-until (lambda () (browser-endpoint profile)) 30) "the browser started")
+             (let ((conn (repl-connect (make-cdp-backend) :url (browser-endpoint profile))))
+               (unwind-protect (funcall function conn)
+                 (repl-disconnect conn))))
+        (handler-bind ((process-protocol:process-group-error #'continue))
+          (process-protocol:kill process :force t :tree t))
+        (process-protocol:wait process :timeout 10)
+        ;; the browser's helpers let go of the profile a moment later
+        (sleep 0.5)))))
+
+(defmacro with-browser-page ((conn) &body body)
+  `(if (find-browser)
+       (call-with-browser-page (lambda (,conn) ,@body))
+       (skip "no Chrome, Chromium or Edge (set CHROME_PATH)")))
+
+(defparameter *browser-phrases*
+  (list :value '("1+2" "3")
+        :output '("console.log('hi'); 42" "hi")
+        :state '("globalThis.conformanceS = 41" "conformanceS + 1" "42")
+        :error '("function conformanceBoom(n) { throw new Error('boom ' + n) }; conformanceBoom(1)" "boom 1")
+        :long "for (;;) {}"
+        :load-unit (lambda (conn directory)
+                     (declare (ignore conn directory))
+                     (list "data:text/javascript,export function conformanceUnitF() { return 'unit-loaded'; }"
+                           "unit.conformanceUnitF()" "unit-loaded" "unit.conformanceUnitF"))
+        :redefine '("function conformanceR(a, b) { return 'one'; }"
+                    "function conformanceR(a, b) { return 'two'; }"
+                    "conformanceR(1, 2)" "one" "two")
+        :bad-code "function conformanceB( { return 1 +; }"
+        :frame-eval '("40 + 2" "42")
+        :step "function conformanceStep(x) { debugger; let y = x + 1; return y * 2; }; conformanceStep(1)"
+        :inspect '("[1, 2, 3]" "Array")
+        :describe '("document" "HTMLDocument")
+        :arglist '("conformanceR" "(a, b)")
+        :completions '("docu" "document")
+        :apropos '("timeout" "setTimeout")
+        :trace '("conformanceR" "conformanceR(1, 2)" "conformanceR(1, 2)"))
+  "Phrases for a browser page.")
+
+(deftest browser-page
+  (with-browser-page (conn)
+    (testing "the capabilities of an attached page"
+      (ok (null (set-exclusive-or
+                 '(:eval :output :interrupt :eval-context
+                   :load-unit
+                   :compile-string :compile-file :compiler-notes :redefine-function
+                   :break-on-error :backtrace :frame-locals :frame-source :eval-in-frame :step
+                   :restart-frame
+                   :inspect :inspect-frame-var :inspect-condition
+                   :describe :arglist :completions :apropos :find-definitions
+                   :trace-function :trace-values :threads)
+                 (remove :patch-live-frame (repl-capabilities conn))))))
+    (testing "what the session is"
+      (let ((info (repl-connection-info conn)))
+        (ok (eq (connection-info-language info) :javascript))
+        (ok (search "Chrome" (connection-info-implementation info)))
+        (ok (plusp (length (connection-info-version info))))
+        (ok (null (connection-process conn)))
+        (ok (search "/devtools/page/" (cdp-connection-url conn)))))
+    (repl-protocol/conformance:run-capability-conformance conn *browser-phrases*)
+    (testing "the page"
+      (ok (equal (value-of conn "document.body.tagName") "'BODY'"))
+      (ok (equal (value-of conn "document.title = 'from lisp'; document.title") "'from lisp'")))
+    (testing "values print without Node's util.inspect"
+      (ok (equal (value-of conn "({ a: 1, b: ['x', null], c: { d: undefined } })")
+                 "{ a: 1, b: [ 'x', null ], c: { d: undefined } }"))
+      (ok (equal (value-of conn "undefined") "undefined")))
+    (testing "top-level await and declaring again"
+      (ok (equal (value-of conn "await new Promise(r => setTimeout(() => r(42), 50))") "42"))
+      (ok (equal (value-of conn "let pageLet = 1; pageLet") "1"))
+      (ok (equal (value-of conn "let pageLet = 2; pageLet") "2")))
+    (testing "console output, during and between evaluations"
+      (ok (equal (eval-result-output (repl-eval conn "console.log('a', 1, { b: 2 })"))
+                 (format nil "a 1 Object {b: 2}~%")))
+      (repl-output conn :clear t)
+      (repl-eval conn "setTimeout(() => console.warn('page-later'), 100); 0")
+      (ok (wait-until (lambda () (search "page-later" (repl-output conn))))))
+    (testing "an exception stops with frames; restart frame from a debugger statement"
+      (repl-compile-string conn (format nil "function pageInner(x) {~%  const y = x * 2;~%  throw new RangeError('page ' + y);~%}")
+                           :filename "page-test.js")
+      (let ((state (repl-eval conn "pageInner(21)")))
+        (ok (typep state 'debugger-state))
+        (ok (equal (debugger-state-condition state) "RangeError: page 42"))
+        (ok (equal (frame-info-description (first (repl-backtrace conn))) "pageInner (page-test.js:3:3)"))
+        (ok (equal (mapcar #'frame-local-value (repl-frame-locals conn 0)) '("21" "42")))
+        (ok (= (frame-line conn) 3))
+        (ok (search "page 42" (eval-result-reason (repl-invoke-restart conn 1)))))
+      (repl-eval conn "globalThis.pageCount = 0; function pageAgain() { pageCount++; debugger; return pageCount; }; 0")
+      (ok (typep (repl-eval conn "pageAgain()") 'debugger-state))
+      (ok (typep (repl-restart-frame conn 0) 'debugger-state))
+      (ok (typep (repl-invoke-restart conn 1) 'debugger-state))
+      (ok (equal (eval-result-values (repl-invoke-restart conn 1)) '("2"))))
+    (testing "a pending await is interrupted"
+      (let ((r (handler-bind ((repl-timeout (lambda (c)
+                                              (declare (ignore c))
+                                              (invoke-restart 'interrupt))))
+                 (repl-eval conn "await new Promise(() => {})" :timeout 0.3))))
+        (ok (eval-result-aborted-p r)))
+      (ok (equal (value-of conn "1 + 2") "3")))))

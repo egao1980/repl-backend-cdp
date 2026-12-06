@@ -71,7 +71,9 @@ the text of the error is returned (\"Uncaught …\"); the stop stays as it is."
          (details (jget reply "exceptionDetails")))
     (if details
         (format nil "Uncaught ~A" (exception-details-text details))
-        (helper-call conn "fmt" (list (remote-argument (jget reply "result")))))))
+        (handler-case (helper-call conn "fmt" (list (remote-argument (jget reply "result"))))
+          ;; a frame of another context: its values are not the main helper's
+          (repl-remote-error () (remote-brief (jget reply "result")))))))
 
 ;;; Resuming
 
@@ -97,35 +99,53 @@ stopped: → the next DEBUGGER-STATE or the result."
         (or (await-unowned-stop conn seen)
             (make-instance 'eval-result :aborted (and aborted t) :reason aborted)))))
 
+(defun absorb-termination (conn)
+  "A round trip after Runtime.terminateExecution: what the termination ended
+has reported by the time it returns, and a termination that found nothing to
+end is used up here, not by the next evaluation."
+  (handler-case (cdp-call conn "Runtime.evaluate" (obj "expression" "0" "silent" t))
+    (repl-remote-error () nil)))
+
 (defmethod repl-invoke-restart ((conn cdp-connection) restart &key level)
-  "Restart 0, ABORT: terminate the paused code; the evaluation ends as aborted.
+  "Restart 0, ABORT: end the evaluation; its result is aborted. At an exception
+stop the exception is let through; at a debugger statement or a step the code
+is terminated (see STOP-ABORT-MODE for the one case that is only resumed).
 Restart 1, CONTINUE: resume; an exception propagates to the evaluation."
   (declare (ignore level))
   (let* ((state (session-require-debugger conn))
+         (run (state-run state))
          (count (length (debugger-state-restarts state))))
     (unless (and (integerp restart) (< -1 restart count))
       (error 'repl-invalid-restart :index restart :count count))
     (if (zerop restart)
         (let ((reason (format nil "Aborted: ~A" (debugger-state-condition state))))
-          (when (state-run state)
-            (setf (run-abort-reason (state-run state)) reason))
+          (when run (setf (run-abort-reason run) reason))
           (resume-stop conn state
-                       (lambda ()
-                         ;; its reply comes only after the resume
-                         (cdp-send conn "Runtime.terminateExecution")
-                         (cdp-call conn "Debugger.resume"))
+                       (if (eq (state-abort-mode state) :terminate)
+                           (lambda ()
+                             ;; its reply comes only after the resume
+                             (cdp-send conn "Runtime.terminateExecution")
+                             (cdp-call conn "Debugger.resume")
+                             (absorb-termination conn)
+                             ;; terminated in a continuation: its promise never settles
+                             (when run (give-up-runs conn (list run))))
+                           (lambda () (cdp-call conn "Debugger.resume")))
                        :aborted reason))
         (resume-stop conn state (lambda () (cdp-call conn "Debugger.resume"))))))
 
 (defmethod repl-step ((conn cdp-connection) frame &key (mode :into))
   "Step the paused code (FRAME is not used: V8 steps from the top frame)."
   (declare (ignore frame))
-  (let ((state (session-require-debugger conn))
-        (method (ecase mode
-                  (:into "Debugger.stepInto")
-                  (:next "Debugger.stepOver")
-                  (:out "Debugger.stepOut"))))
-    (resume-stop conn state (lambda () (cdp-call conn method)))))
+  (let* ((state (session-require-debugger conn))
+         (method (ecase mode
+                   (:into "Debugger.stepInto")
+                   (:next "Debugger.stepOver")
+                   (:out "Debugger.stepOut")))
+         (result (resume-stop conn state (lambda () (cdp-call conn method)))))
+    (unless (typep result 'debugger-state)
+      ;; the step left the code: use it up here, not in the next evaluation
+      (cdp-call conn "Runtime.evaluate" (obj "expression" (own-source "0") "silent" t)))
+    result))
 
 (defmethod repl-restart-frame ((conn cdp-connection) frame)
   "Run FRAME's function again from its start. → the stop at its first

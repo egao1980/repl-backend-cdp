@@ -25,15 +25,17 @@ that does not resolve is a REPL-REMOTE-ERROR."
 
 (defmethod repl-describe ((conn cdp-connection) name &key package context)
   "Type, class, value or parameters and source head, own property names."
-  (helper-call conn "describe"
-               (list (value-argument name)
-                     (remote-argument (name-value conn name (or package context))))))
+  (let ((context (or package context)))
+    (helper-call conn "describe"
+                 (list (value-argument name) (remote-argument (name-value conn name context)))
+                 :context (resolve-context conn context))))
 
 (defmethod repl-arglist ((conn cdp-connection) name &key package context)
   "Parameter list as written in the function's source, and its arity."
-  (helper-call conn "arglist"
-               (list (value-argument name)
-                     (remote-argument (name-value conn name (or package context))))))
+  (let ((context (or package context)))
+    (helper-call conn "arglist"
+                 (list (value-argument name) (remote-argument (name-value conn name context)))
+                 :context (resolve-context conn context))))
 
 (defun global-names (conn context)
   "Names visible at top level: let/const/class declarations and the global
@@ -43,11 +45,12 @@ object's properties, its prototype chain included."
      (append (jlist (jget (cdp-call conn "Runtime.globalLexicalScopeNames"
                                     (obj "executionContextId" (or context-id :omit)))
                           "names"))
-             (property-names conn (jget (evaluate-quietly conn "globalThis" context) "result")))
+             (jlist (helper-call conn "globalNames" '() :context context-id)))
      :test #'equal)))
 
-(defun property-names (conn remote)
-  (jlist (helper-call conn "names" (list (remote-argument remote)))))
+(defun property-names (conn remote context)
+  (jlist (helper-call conn "names" (list (remote-argument remote))
+                      :context (resolve-context conn context))))
 
 (defmethod repl-completions ((conn cdp-connection) prefix &key package context)
   "Names starting with PREFIX. A dotted PREFIX (\"process.ver\") completes
@@ -57,7 +60,7 @@ property names of the object before the last dot."
          (base (and dot (subseq prefix 0 dot)))
          (partial (if dot (subseq prefix (1+ dot)) prefix))
          (names (if base
-                    (property-names conn (name-value conn base context))
+                    (property-names conn (name-value conn base context) context)
                     (global-names conn context))))
     (sort (loop for name in names
                 when (alexandria:starts-with-subseq partial name)

@@ -24,7 +24,7 @@
 
   const plain = (v, depth, seen) => {
     switch (typeof v) {
-      case 'string': return depth === 0 ? "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n') + "'" : JSON.stringify(v);
+      case 'string': return "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n') + "'";
       case 'undefined': return 'undefined';
       case 'bigint': return v + 'n';
       case 'symbol': return v.toString();
@@ -55,6 +55,7 @@
     try { return util ? util.inspect(v) : plain(v, 0, []); } catch (e) { return '[unprintable: ' + e + ']'; }
   };
   const brief = (v) => {
+    if (v instanceof Error) return '[' + (v.name || 'Error') + ': ' + v.message + ']';
     let s;
     try { s = util ? util.inspect(v, { depth: 0, breakLength: Infinity, maxStringLength: 60, maxArrayLength: 5 }) : plain(v, 2, []); } catch (e) { s = '[unprintable]'; }
     return s.length > 120 ? s.slice(0, 117) + '...' : s;
@@ -90,7 +91,7 @@
   // event loop through an in-process session instead.
 
   let session = null;
-  let outcomeId = null;
+  const outcomeIds = new Map();         // context id (0: this one) -> object id of its helper's outcome
   const inspector = proc && builtin('inspector');
   if (inspector && typeof setImmediate === 'function') {
     try {
@@ -104,26 +105,34 @@
     if ('unserializableValue' in ro) return { unserializableValue: ro.unserializableValue };
     return { value: ro.value };
   };
-  const finish = (token, group, ro, details) => {
+  // what the inspector says about a value no helper can take (another world)
+  const described = (ro, thrown) => {
+    const text = !ro || ro.type === 'undefined' ? 'undefined' : ro.description !== undefined ? ro.description : String(ro.unserializableValue !== undefined ? ro.unserializableValue : ro.value);
+    return thrown ? { thrown: true, text: 'Uncaught ' + text, message: text.split('\n    at ')[0], className: ro && ro.className } : { text };
+  };
+  const finish = (token, group, ro, details, contextId) => {
     const where = details ? { line: details.lineNumber, column: details.columnNumber, scriptId: details.scriptId, url: details.url } : {};
     const done = (fields) => {
       emit(Object.assign({ k: 'done', token }, where, fields));
       session.post('Runtime.releaseObjectGroup', { objectGroup: group }, () => {});
     };
+    const key = contextId || 0;
     const call = () => session.post('Runtime.callFunctionOn', {
-      objectId: outcomeId,
+      objectId: outcomeIds.get(key),
       functionDeclaration: 'function (token, thrown, v) { return this(token, v, thrown); }',
       arguments: [{ value: token }, { value: !!details }, callArgument(ro)],
       returnByValue: true,
       silent: true,
     }, (err, res) => {
-      if (err || res.exceptionDetails) done({ failed: 'cannot print the value: ' + (err ? err.message : res.exceptionDetails.text) });
+      if (err || res.exceptionDetails) done(described(ro, !!details));
       else done(res.result.value);
     });
-    if (outcomeId) return call();
-    session.post('Runtime.evaluate', { expression: "globalThis[Symbol.for('repl-backend-cdp')].outcome", silent: true }, (err, res) => {
-      if (err) return done({ failed: String(err.message || err) });
-      outcomeId = res.result.objectId;
+    if (outcomeIds.has(key)) return call();
+    const lookup = { expression: "globalThis[Symbol.for('repl-backend-cdp')].outcome", silent: true };
+    if (contextId) lookup.contextId = contextId;
+    session.post('Runtime.evaluate', lookup, (err, res) => {
+      if (err || !res.result.objectId) return done(described(ro, !!details));
+      outcomeIds.set(key, res.result.objectId);
       call();
     });
   };
@@ -133,7 +142,7 @@
       session.post('Runtime.evaluate', Object.assign({ objectGroup: group }, params), (err, res) => {
         if (err) return emit({ k: 'done', token, failed: String(err.message || err) });
         const details = res.exceptionDetails;
-        finish(token, group, details ? details.exception || res.result : res.result, details);
+        finish(token, group, details ? details.exception || res.result : res.result, details, params.contextId);
       });
     });
     return true;

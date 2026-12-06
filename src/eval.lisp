@@ -11,6 +11,19 @@ DEBUGGER-STATE of a V8 pause (uncaught exception, debugger statement)."
 (defun pending-runs (conn)
   (with-state (conn) (copy-list (connection-run-order conn))))
 
+(defun give-up-runs (conn runs)
+  "After a termination: those of RUNS that have not finished and are not
+paused will get no answer (their promise never settles). They finish here, as
+aborted with their abort reason; what they report later is dropped."
+  (with-state (conn)
+    (unless (connection-current-stop conn)
+      (dolist (run runs)
+        (when (eq (run-status run) :pending)
+          (setf (run-outcome run) (obj "failed" (or (run-abort-reason run) "Interrupted")))
+          (when (run-message-id run)
+            (remhash (run-message-id run) (connection-pending conn)))
+          (finish-run conn run :done))))))
+
 (defmethod repl-interrupt ((conn cdp-connection) &key thread)
   "Stop what runs: Runtime.terminateExecution ends running JavaScript (a busy
 loop included) and its evaluation finishes as aborted. An evaluation that
@@ -24,40 +37,48 @@ While the runtime is paused in the debugger nothing is done: use a restart."
       (dolist (run runs)
         (unless (run-abort-reason run) (setf (run-abort-reason run) "Interrupted")))
       (cdp-call conn "Runtime.terminateExecution")
-      ;; a round trip: what the termination finished has reported by now
-      (cdp-call conn "Runtime.evaluate" (obj "expression" "0" "silent" t))
-      (dolist (run runs)
-        (with-state (conn)
-          (when (and (eq (run-status run) :pending)
-                     (not (eq (run-stop run) (connection-current-stop conn))))
-            (setf (run-outcome run) (obj "failed" "Interrupted"))
-            (when (run-message-id run)
-              (remhash (run-message-id run) (connection-pending conn)))
-            (finish-run conn run :done))))))
+      (absorb-termination conn)
+      (give-up-runs conn runs)))
   t)
 
 ;;; Load
 
 (defun unit-global-name (name)
   "JavaScript identifier for unit NAME: the last path segment without its
-extension, camel-cased (\"./my-lib.mjs\" → myLib, \"node:fs\" → fs)."
-  (let* ((leaf (subseq name (1+ (or (position-if (lambda (c) (member c '(#\/ #\\ #\:))) name :from-end t) -1))))
-         (dot (position #\. leaf :from-end t))
-         (stem (if (and dot (plusp dot)) (subseq leaf 0 dot) leaf))
-         (upcase nil))
-    (let ((id (with-output-to-string (out)
-                (loop for c across stem
-                      do (cond ((or (alphanumericp c) (char= c #\$) (char= c #\_))
-                                (write-char (if upcase (char-upcase c) c) out)
-                                (setf upcase nil))
-                               (t (setf upcase t)))))))
-      (cond ((zerop (length id)) "unit")
-            ((digit-char-p (char id 0)) (concatenate 'string "_" id))
-            (t id)))))
+extension, camel-cased (\"./my-lib.mjs\" → myLib, \"node:fs\" → fs). A data: or
+blob: URL has no name of its own: unit."
+  (if (member (url-scheme name) '("data" "blob") :test #'equalp)
+      "unit"
+      (let* ((leaf (subseq name (1+ (or (position-if (lambda (c) (member c '(#\/ #\\ #\:))) name :from-end t) -1))))
+             (dot (position #\. leaf :from-end t))
+             (stem (if (and dot (plusp dot)) (subseq leaf 0 dot) leaf))
+             (upcase nil)
+             (id (with-output-to-string (out)
+                   (loop for c across stem
+                         do (cond ((or (alphanumericp c) (char= c #\$) (char= c #\_))
+                                   (write-char (if upcase (char-upcase c) c) out)
+                                   (setf upcase nil))
+                                  (t (setf upcase t)))))))
+        (cond ((zerop (length id)) "unit")
+              ((digit-char-p (char id 0)) (concatenate 'string "_" id))
+              (t id)))))
+
+(defun url-scheme (name)
+  "The scheme of NAME when it is a URL, else NIL."
+  (let ((colon (position #\: name)))
+    (and colon (> colon 1)
+         (alpha-char-p (char name 0))
+         (every (lambda (c) (or (alphanumericp c) (find c "+.-"))) (subseq name 0 colon))
+         (subseq name 0 colon))))
 
 (defun unit-file-p (name)
-  (or (find #\/ name) (find #\\ name)
-      (member (pathname-type name) '("js" "mjs" "cjs" "json") :test #'equalp)))
+  "True when NAME is a file path: it has a directory or a script extension, and
+is not a URL (node:fs, data:…, https://…; one letter before the colon is a
+Windows drive)."
+  (and (not (url-scheme name))
+       (or (find #\/ name) (find #\\ name)
+           (member (pathname-type name) '("js" "mjs" "cjs" "json") :test #'equalp))
+       t))
 
 (defmethod repl-load-system ((conn cdp-connection) name)
   "Import NAME: a package or built-in module name, or a file path (ES module or

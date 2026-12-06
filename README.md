@@ -1,0 +1,129 @@
+# repl-backend-cdp
+
+A [repl-protocol](https://github.com/egao1980/repl-protocol) backend for JavaScript.
+It talks to a running V8 over the Chrome DevTools Protocol (CDP):
+
+- Node.js started for you (`repl-spawn`), with `--inspect`
+- any CDP websocket endpoint you already have (`repl-connect :url`): a `node --inspect` process, a Chrome / Chromium / Edge page
+
+You get a REPL session with state, console output, interrupt and the real V8 debugger.
+
+Alpha quality. Tested with Node 26 and Chrome on macOS.
+
+## Use
+
+```lisp
+(asdf:load-system "repl-backend-cdp")
+(asdf:load-system "process-backend-uiop")
+(process-backend-uiop:use-uiop-process-backend)
+
+(use-package '(:repl-protocol :repl-backend-cdp))
+
+(defvar *js* (repl-spawn (make-cdp-backend)))        ; needs `node` on PATH
+
+(eval-result-values (repl-eval *js* "let n = 20; n * 2 + 2"))             ; ("42")
+(eval-result-values (repl-eval *js* "await Promise.resolve('later')"))     ; ("'later'")
+(eval-result-output (repl-eval *js* "console.log('hi')"))                  ; "hi\n"
+```
+
+Attach to something that already runs:
+
+```lisp
+;; node --inspect prints: Debugger listening on ws://127.0.0.1:9229/5f0c…
+(repl-connect (make-cdp-backend) :url "ws://127.0.0.1:9229/5f0c…")
+
+;; chrome --remote-debugging-port=9222: a page, or the browser endpoint (its first page)
+(repl-connect (make-cdp-backend) :url "ws://127.0.0.1:9222/devtools/page/…")
+```
+
+### Pause, edit, restart the frame
+
+```lisp
+(repl-compile-string *js* "function calc(x) {
+  debugger;
+  return x + 1;
+}
+function top() { return calc(10); }" :filename "/virtual/calc.js")
+
+(repl-eval *js* "top()")              ; → a debugger-state, paused in calc
+(repl-backtrace *js*)                 ; calc (/virtual/calc.js:2:3), top, …
+(repl-frame-locals *js* 0)            ; x = 10
+(repl-eval-in-frame *js* 0 "x * 2")   ; "20"
+
+;; same file name while paused = live edit of the running function
+(repl-compile-string *js* "function calc(x) {
+  return x * 100;
+}
+function top() { return calc(10); }" :filename "/virtual/calc.js")
+
+(repl-restart-frame *js* 0)           ; calc starts again, with the new code
+(repl-invoke-restart *js* 1)          ; CONTINUE → values ("1000")
+```
+
+An uncaught exception pauses the same way:
+
+```lisp
+(repl-eval *js* "null.x")             ; → debugger-state, "TypeError: Cannot read properties of null…"
+(repl-invoke-restart *js* 0)          ; ABORT → an aborted eval-result
+```
+
+## Capabilities
+
+Each connection reports what it can do (`repl-capabilities`).
+
+| | Node (spawned or attached) | Browser page |
+|---|---|---|
+| `:eval` `:output` `:interrupt` `:eval-context` | yes | yes |
+| `:namespaces` (vm contexts) | yes | no |
+| `:load-unit` | yes | yes (`import()` of a URL) |
+| `:reload-unit` | yes | no |
+| `:compile-string` `:compile-file` `:compiler-notes` `:redefine-function` | yes | yes |
+| `:patch-live-frame` | when V8 allows live edit (see below) | when V8 allows live edit |
+| `:break-on-error` `:backtrace` `:frame-locals` `:frame-source` `:eval-in-frame` `:step` `:restart-frame` | yes | yes |
+| `:inspect` `:inspect-frame-var` `:inspect-condition` | yes | yes |
+| `:describe` `:arglist` `:completions` `:apropos` `:find-definitions` | yes | yes |
+| `:trace-function` `:trace-values` | yes | yes |
+| `:threads` | yes (one entry per execution context) | yes |
+
+## How it behaves
+
+- Evaluation is like the Node REPL: top-level `await`, `let` / `const` / `class` can be declared again.
+- Values print with `util.inspect` in Node. A page has a small printer of its own in the same style.
+- Output: `console.*` and `process.stdout` / `process.stderr` writes. Output between evaluations goes to `repl-output` and the `:output` event.
+- `:context` names an execution context (in Node: one made by `vm.createContext(obj, {name})`).
+- `repl-load-system` loads a file, a package or a URL with `import()` and binds the module to a global (`./my-lib.mjs` → `myLib`).
+- `repl-compile-string` with `:filename` gives the code that name in stack traces and in `repl-find-definitions`.
+- The spawned Node reports an uncaught error from a timer and keeps running, as the Node REPL does.
+
+### Debugger
+
+- Stops: an uncaught exception, a rejected promise, a `debugger` statement.
+- Restarts: 0 `ABORT`, 1 `CONTINUE`.
+- `ABORT` at an exception ends the evaluation with that exception. At a `debugger` statement or a step it terminates the code.
+- `repl-step` modes: `:into`, `:next`, `:out`.
+
+## Limits
+
+- `repl-restart-frame` works at a `debugger` statement or after a step. At an exception stop it is refused: V8 hangs there.
+- Live edit needs Node started with `--inspector-live-edit`. `repl-spawn` passes it and starts again without it when Node does not know the flag. Turn it off with `(make-cdp-backend :live-edit nil)`.
+- `import()` written in evaluated code fails in Node ("A dynamic import callback was not specified"). Use `repl-load-system` or `require`.
+- While paused, an evaluation is a plain script: no top-level `await`, timers do not run.
+- `repl-interrupt` stops running code, a busy loop too. An evaluation that waits on a promise is given up: the promise stays in the runtime.
+- A pause inside a Node timer or I/O callback cannot be terminated (Node crashes). `ABORT` resumes there, and the restart says so.
+- A value set with `repl-eval-in-frame` may not show in `repl-frame-locals` at an exception stop.
+- Strings longer than 10000 characters are cut in printed values, as `util.inspect` does.
+- `repl-connect` needs the full websocket URL. Host and port alone are not enough: the inspector wants the target id.
+- One V8 pause at a time, so the debugger level is always 1.
+
+## Tests
+
+```sh
+cl-repo test
+```
+
+- Needs `node` on PATH. Without it every test is skipped.
+- The browser test runs when Chrome, Chromium or Edge is found (or `CHROME_PATH` is set). Otherwise it is skipped.
+
+## License
+
+MIT

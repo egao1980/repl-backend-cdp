@@ -58,8 +58,11 @@
         (error 'repl-remote-error :reason "nothing is being inspected"))))
 
 (defun kept-value (conn token)
-  "RemoteObject of the value an evaluation left under TOKEN."
-  (helper-call conn "value" (list (value-argument token)) :remote t))
+  "RemoteObject of the value an evaluation left under TOKEN (\"…@ID\" when it
+ran in context ID: that context's helper keeps it)."
+  (let ((at (position #\@ token)))
+    (helper-call conn "value" (list (value-argument token)) :remote t
+                                                            :context (and at (parse-integer token :start (1+ at))))))
 
 (defmethod repl-inspect ((conn cdp-connection) string &key package context)
   (let ((result (repl-eval conn string :context (or package context))))

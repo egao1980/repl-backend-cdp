@@ -5,9 +5,6 @@
 (defun system-file (name)
   (asdf:system-relative-pathname "repl-backend-cdp" name))
 
-(defun helper-source ()
-  (alexandria:read-file-into-string (system-file "js/helper.js") :external-format :utf-8))
-
 (defun probe-live-edit (conn source)
   "True when Debugger.setScriptSource works here (V8 has it behind
 --inspector-live-edit): a dry run on the helper's own script."
@@ -25,40 +22,22 @@
   (cdp-call conn "Runtime.enable")
   (cdp-call conn "Debugger.enable")
   (cdp-call conn "Runtime.addBinding" (obj "name" *binding-name*))
-  (let* ((source (helper-source))
-         (installer (cdp-call conn "Runtime.evaluate"
-                              (obj "expression" source "silent" t "objectGroup" *object-group*)))
-         (helper (progn
-                   (when (jget installer "exceptionDetails")
-                     (error 'repl-protocol-error
-                            :message (format nil "the helper does not load: ~A"
-                                             (exception-details-text (jget installer "exceptionDetails")))))
-                   (cdp-call conn "Runtime.callFunctionOn"
-                             (obj "objectId" (jget installer "result" "objectId")
-                                  "functionDeclaration" "function (name) { return this(name); }"
-                                  "arguments" (vector (value-argument *binding-name*))
-                                  "objectGroup" *object-group*
-                                  "silent" t)))))
-    (when (jget helper "exceptionDetails")
-      (error 'repl-protocol-error
-             :message (format nil "the helper does not start: ~A"
-                              (exception-details-text (jget helper "exceptionDetails")))))
-    (setf (connection-helper conn) (jget helper "result" "objectId"))
-    (let ((flags (jget (cdp-call conn "Runtime.callFunctionOn"
-                                 (obj "objectId" (connection-helper conn)
-                                      "functionDeclaration"
-                                      "function () { return { scheduled: this.scheduled, stdio: this.stdio }; }"
-                                      "returnByValue" t "silent" t))
-                       "result" "value")))
-      (setf (connection-scheduled-p conn) (and (jget flags "scheduled") t)
-            (connection-stdio-p conn) (and (jget flags "stdio") t)))
-    (cdp-call conn "Debugger.setPauseOnExceptions" (obj "state" "uncaught"))
-    (cdp-call conn "Debugger.setBlackboxPatterns"
-              (obj "patterns" (vector "^node:" "^repl-backend-cdp:")))
-    (setf (connection-live-edit-p conn) (probe-live-edit conn source))
-    ;; a target started with --inspect-brk waits for this
-    (cdp-call conn "Runtime.runIfWaitingForDebugger")
-    conn))
+  (setf (connection-helper conn) (install-helper conn nil))
+  (let ((flags (jget (cdp-call conn "Runtime.callFunctionOn"
+                               (obj "objectId" (connection-helper conn)
+                                    "functionDeclaration"
+                                    "function () { return { scheduled: this.scheduled, stdio: this.stdio }; }"
+                                    "returnByValue" t "silent" t))
+                     "result" "value")))
+    (setf (connection-scheduled-p conn) (and (jget flags "scheduled") t)
+          (connection-stdio-p conn) (and (jget flags "stdio") t)))
+  (cdp-call conn "Debugger.setPauseOnExceptions" (obj "state" "uncaught"))
+  (cdp-call conn "Debugger.setBlackboxPatterns"
+            (obj "patterns" (vector "^node:" "^repl-backend-cdp:")))
+  (setf (connection-live-edit-p conn) (probe-live-edit conn (helper-source)))
+  ;; a target started with --inspect-brk waits for this
+  (cdp-call conn "Runtime.runIfWaitingForDebugger")
+  conn)
 
 (defun open-connection (backend url &rest initargs)
   (let ((conn (apply #'make-instance 'cdp-connection :backend backend :url url initargs))
@@ -70,14 +49,34 @@
                 conn)
       (unless ready (close-websocket conn)))))
 
+(defun browser-page-urls (browser-url)
+  "Websocket URLs of the pages of the browser at BROWSER-URL (its
+/devtools/browser/ID endpoint), from Target.getTargets."
+  (let ((conn (make-instance 'cdp-connection :url browser-url))
+        (base (subseq browser-url 0 (search "/devtools/browser/" browser-url))))
+    (open-websocket conn)
+    (unwind-protect
+         (loop for target in (jlist (jget (cdp-call conn "Target.getTargets") "targetInfos"))
+               when (equal (jget target "type") "page")
+                 collect (format nil "~A/devtools/page/~A" base (jget target "targetId")))
+      (close-websocket conn))))
+
 (defmethod repl-connect ((backend cdp-backend) &key host port url)
-  "Attach to a CDP websocket endpoint: URL is ws://HOST:PORT/ID (what
-`node --inspect` prints) or a page endpoint ws://HOST:PORT/devtools/page/ID."
+  "Attach to a CDP websocket endpoint. URL is ws://HOST:PORT/ID (what
+`node --inspect` prints), a page endpoint ws://HOST:PORT/devtools/page/ID, or
+a browser endpoint ws://HOST:PORT/devtools/browser/ID: then its first page.
+The inspector takes no connection without the id, so HOST and PORT alone are
+not enough."
   (declare (ignore host port))
   (unless url
     (error 'repl-connection-error
            :message "give :url, the endpoint's websocket URL (the inspector accepts no connection without the target id in it)"))
-  (open-connection backend url))
+  (open-connection backend
+                   (if (search "/devtools/browser/" url)
+                       (or (first (browser-page-urls url))
+                           (error 'repl-connection-error
+                                  :message (format nil "the browser at ~A has no page" url)))
+                       url)))
 
 ;;; Spawn
 

@@ -24,6 +24,9 @@
                 :documentation "Raw CDP call frames, as shown (index = frame number).")
    (exception :initarg :exception :initform nil :reader state-exception
               :documentation "RemoteObject of the thrown value, when the stop is an exception.")
+   (abort-mode :initarg :abort-mode :initform :terminate :reader state-abort-mode
+               :type (member :terminate :propagate :resume)
+               :documentation "What the ABORT restart does (see STOP-ABORT-MODE).")
    (run :initarg :run :initform nil :reader state-run))
   (:documentation "A V8 pause. There is one at a time, so the level is always 1."))
 
@@ -78,12 +81,62 @@
       (jget details "text")
       "exception"))
 
-(defun helper-call (conn function arguments &key remote await)
-  "Call FUNCTION of the helper with ARGUMENTS (CallArguments). → its value, or
-its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
+(defun helper-source ()
+  (alexandria:read-file-into-string (asdf:system-relative-pathname "repl-backend-cdp" "js/helper.js")
+                                    :external-format :utf-8))
+
+(defun install-helper (conn context-id)
+  "Evaluate js/helper.js in a context (NIL: the default one). → the helper's object id."
+  (let* ((installer (cdp-call conn "Runtime.evaluate"
+                              (obj "expression" (helper-source) "silent" t "objectGroup" *object-group*
+                                   "contextId" (or context-id :omit))))
+         (helper (progn
+                   (when (jget installer "exceptionDetails")
+                     (error 'repl-protocol-error
+                            :message (format nil "the helper does not load: ~A"
+                                             (exception-details-text (jget installer "exceptionDetails")))))
+                   (cdp-call conn "Runtime.callFunctionOn"
+                             (obj "objectId" (jget installer "result" "objectId")
+                                  "functionDeclaration" "function (name) { return this(name); }"
+                                  "arguments" (vector (value-argument *binding-name*))
+                                  "objectGroup" *object-group*
+                                  "silent" t)))))
+    (when (jget helper "exceptionDetails")
+      (error 'repl-protocol-error
+             :message (format nil "the helper does not start: ~A"
+                              (exception-details-text (jget helper "exceptionDetails")))))
+    (jget helper "result" "objectId")))
+
+(defun helper-for (conn context-id)
+  "Object id of the helper in context CONTEXT-ID (NIL: the main one). A value
+can only be handed to the helper of its own context, so other contexts get a
+helper of their own the first time they are used."
+  (let ((main (main-context conn)))
+    (if (or (null context-id) (and main (eql context-id (context-id main))))
+        (connection-helper conn)
+        (or (with-state (conn) (gethash context-id (connection-helpers conn)))
+            (let ((id (install-helper conn context-id)))
+              (with-state (conn) (setf (gethash context-id (connection-helpers conn)) id))
+              id)))))
+
+(defparameter *call-url* "repl-backend-cdp-call"
+  "sourceURL of our own calls into the runtime. Not blackboxed: a step that
+outlived the stepped code pauses in the next thing that runs, and it has to be
+one of these (HANDLE-PAUSED resumes it), not the user's next evaluation.")
+
+(defun own-source (source)
+  (format nil "~A~%//# sourceURL=~A" source *call-url*))
+
+(defun helper-call (conn function arguments &key remote await context)
+  "Call FUNCTION of the helper (of context id CONTEXT) with ARGUMENTS
+(CallArguments). → its value, or its RemoteObject with REMOTE. A throw is a
+REPL-REMOTE-ERROR."
   (let ((reply (cdp-call conn "Runtime.callFunctionOn"
-                         (obj "objectId" (connection-helper conn)
-                              "functionDeclaration" "function (name, ...args) { return this[name](...args); }"
+                         (obj "objectId" (helper-for conn context)
+                              ;; V8 puts the declaration in parentheses: the comment goes inside
+                              "functionDeclaration"
+                              (format nil "function (name, ...args) { return this[name](...args);~%//# sourceURL=~A~%}"
+                                      *call-url*)
                               "arguments" (coerce (cons (value-argument function) arguments) 'vector)
                               "returnByValue" (not remote)
                               "awaitPromise" (and await t)
@@ -122,22 +175,32 @@ its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
 ;;; Starting and finishing runs
 
 (defun start-run (conn expression &key context (kind :eval) data)
-  "Evaluate EXPRESSION as user code (REPL mode, top-level await). → RUN."
+  "Evaluate EXPRESSION as user code (REPL mode, top-level await). → RUN.
+Node runs it from its event loop (the helper's in-process session), so it can
+be interrupted. In other runtimes it is a Runtime.evaluate on the websocket.
+While the runtime is paused the event loop and promises stand still: then it
+is a plain Runtime.evaluate (no top-level await, no redeclaring)."
   (require-open conn)
   (let* ((context-id (resolve-context conn context))
-         (params (obj "expression" expression "replMode" t "awaitPromise" t
-                      "contextId" (or context-id :omit)))
+         (helper (helper-for conn context-id)) ; its context needs one before the run
+         (scheduled nil)
+         (paused nil)
          (run (with-state (conn)
-                (let ((run (make-run (format nil "~A-~D" (connection-token-prefix conn)
-                                             (incf (connection-next-token conn)))
-                                     kind data)))
+                (let ((run (make-run (format nil "~A-~D~@[@~D~]" (connection-token-prefix conn)
+                                             (incf (connection-next-token conn)) context-id)
+                                     kind (list* :context-id context-id data))))
+                  (setf paused (and (connection-current-stop conn) t)
+                        scheduled (and (connection-scheduled-p conn) (not paused)))
                   (setf (gethash (run-token run) (connection-runs conn)) run
                         (connection-run-order conn) (append (connection-run-order conn) (list run)))
                   run)))
+         (params (obj "expression" expression "replMode" (not paused) "awaitPromise" (not paused)
+                      "contextId" (or context-id :omit)))
          (started nil))
+    (declare (ignore helper))
     (unwind-protect
          (progn
-           (if (connection-scheduled-p conn)
+           (if scheduled
                (helper-call conn "run" (list (value-argument (run-token run)) (value-argument params)))
                (progn
                  (setf (gethash "objectGroup" params) *object-group*)
@@ -191,10 +254,14 @@ its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
                                       (helper-call conn "outcome"
                                                    (list (value-argument (run-token run))
                                                          (remote-argument remote)
-                                                         (value-argument (and details t))))
+                                                         (value-argument (and details t)))
+                                                   :context (getf (run-data run) :context-id))
+                                    ;; a value of another world: what the inspector says of it
                                     (repl-remote-error ()
-                                      (obj "text" (remote-brief remote) "thrown" (and details t)
-                                           "message" (remote-brief remote))))))
+                                      (let ((text (or (jget remote "description") (remote-brief remote))))
+                                        (obj "text" (if details (format nil "Uncaught ~A" text) text)
+                                             "thrown" (and details t)
+                                             "message" (first-lines text)))))))
                     (when details
                       (setf (gethash "line" outcome) (jget details "lineNumber")
                             (gethash "column" outcome) (jget details "columnNumber")
@@ -215,7 +282,9 @@ its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
   (with-state (conn) (gethash script-id (connection-scripts conn))))
 
 (defun internal-url-p (url)
-  (and url (or (alexandria:starts-with-subseq "node:" url) (equal url *helper-url*))))
+  (and url (or (alexandria:starts-with-subseq "node:" url)
+               (equal url *helper-url*)
+               (equal url *call-url*))))
 
 (defun frame-url (conn frame)
   (let ((url (script-url conn (jget frame "location" "scriptId"))))
@@ -243,12 +312,30 @@ its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
   (let ((cut (search (format nil "~%    at ") text)))
     (if cut (subseq text 0 cut) text)))
 
+(defun stop-abort-mode (conn frames exceptionp)
+  "How ABORT leaves a stop with raw call FRAMES.
+:PROPAGATE, an exception stop: resume, the exception ends the evaluation.
+Terminating there can crash Node (\"async hook stack has become corrupted\"
+after a rejected promise), and nothing in the code was going to catch it.
+:RESUME, Node paused in a callback of its own (a timer, an I/O callback) with
+no evaluation of ours below it: Runtime.terminateExecution would unwind
+through Node's callback scope and crash the process the same way, so the code
+is only resumed.
+:TERMINATE otherwise: Runtime.terminateExecution, then resume."
+  (cond (exceptionp :propagate)
+        ((and (connection-stdio-p conn) frames
+              (alexandria:starts-with-subseq "node:" (or (frame-url conn (first (last frames))) ""))
+              (notany (lambda (frame) (equal (frame-url conn frame) *helper-url*)) frames))
+         :resume)
+        (t :terminate)))
+
 (defun make-stop (conn params run)
   (let* ((reason (or (jget params "reason") "other"))
          (all (jlist (jget params "callFrames")))
          (frames (or (visible-frames conn all) all))
          (data (jget params "data"))
          (exceptionp (member reason '("exception" "promiseRejection") :test #'equal))
+         (abort-mode (stop-abort-mode conn all exceptionp))
          (context (main-context conn)))
     (make-instance
      'cdp-debugger-state
@@ -259,6 +346,7 @@ its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
      :request-id (and run (run-token run))
      :continuations (if run (list (run-token run)) '())
      :exception (and exceptionp data)
+     :abort-mode abort-mode
      :call-frames frames
      :condition (cond ((and exceptionp data)
                        (first-lines (or (jget data "description") (remote-brief data))))
@@ -267,8 +355,12 @@ its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
      :condition-type (if (and exceptionp data)
                          (or (jget data "className") (jget data "type"))
                          reason)
-     :restarts (list (make-instance 'restart-info :index 0 :name "ABORT"
-                                                  :description "Stop the evaluation.")
+     :restarts (list (make-instance 'restart-info
+                                    :index 0 :name "ABORT"
+                                    :description (ecase abort-mode
+                                                   (:terminate "Stop the evaluation.")
+                                                   (:propagate "End the evaluation with this exception.")
+                                                   (:resume "Resume: code in a Node callback cannot be stopped.")))
                      (make-instance 'restart-info :index 1 :name "CONTINUE"
                                                   :description (if exceptionp
                                                                    "Resume: the exception propagates."
@@ -291,7 +383,8 @@ its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
          (reason (jget params "reason")))
     (if (and (not (member reason '("exception" "promiseRejection") :test #'equal))
              (or (null frames) (internal-url-p (frame-url conn (first frames)))))
-        ;; a step that left the evaluated code: do not stop in Node's internals
+        ;; a step that left the evaluated code: do not stop in Node's
+        ;; internals or in a call of our own
         (send-ignoring-close conn "Debugger.resume")
         (let* ((run (with-state (conn) (first (connection-run-order conn))))
                (state (make-stop conn params run))
@@ -330,6 +423,18 @@ its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
             ((equal kind "trace") (session-note-event conn :trace (or (jget payload "s") "")))
             ((equal kind "done") (note-done conn payload))))))
 
+(defun handle-context-destroyed (conn id)
+  (let ((gone (with-state (conn)
+                (let ((context (find id (connection-contexts conn) :key #'context-id)))
+                  (remhash id (connection-helpers conn))
+                  (setf (connection-contexts conn) (remove context (connection-contexts conn)))
+                  context))))
+    ;; Node is exiting: it keeps its process until the inspector's clients
+    ;; have gone, so hang up. (A browser page gets a new context on navigation.)
+    (when (and gone (context-default-p gone) (connection-stdio-p conn))
+      (mark-closed conn "the runtime exited")
+      (bt2:make-thread (lambda () (close-websocket conn)) :name "cdp hang up"))))
+
 (defun handle-event (conn method params)
   (alexandria:switch (method :test #'equal)
     ("Runtime.bindingCalled" (handle-binding conn params))
@@ -355,13 +460,11 @@ its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
          (push (make-context (jget c "id") (jget c "name") (and (jget c "auxData" "isDefault") t)
                              (jget c "uniqueId"))
                (connection-contexts conn)))))
-    ("Runtime.executionContextDestroyed"
-     (with-state (conn)
-       (setf (connection-contexts conn)
-             (remove (jget params "executionContextId") (connection-contexts conn)
-                     :key #'context-id))))
+    ("Runtime.executionContextDestroyed" (handle-context-destroyed conn (jget params "executionContextId")))
     ("Runtime.executionContextsCleared"
-     (with-state (conn) (setf (connection-contexts conn) '())))))
+     (with-state (conn)
+       (clrhash (connection-helpers conn))
+       (setf (connection-contexts conn) '())))))
 
 ;;; Waiting for a run
 
@@ -393,7 +496,8 @@ its RemoteObject with REMOTE. A throw is a REPL-REMOTE-ERROR."
                                                  :reason (or (run-abort-reason run) failed)))
              (thrown (make-instance 'eval-result :output output :aborted t
                                                  :id (run-token run)
-                                                 :reason (jget outcome "text")))
+                                                 :reason (or (run-abort-reason run)
+                                                             (jget outcome "text"))))
              (t (make-instance 'eval-result :output output :id (run-token run)
                                             :values (list (or (jget outcome "text") "undefined"))))))
       (:compile

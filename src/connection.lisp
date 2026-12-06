@@ -56,6 +56,8 @@
                :documentation "Script url → id of the latest script parsed with it.")
    (helper :initform nil :accessor connection-helper
            :documentation "Object id of the helper (js/helper.js).")
+   (helpers :initform (make-hash-table) :reader connection-helpers
+            :documentation "Context id → object id of the helper installed in another context.")
    (scheduled :initform nil :accessor connection-scheduled-p
               :documentation "Evaluations go through the helper's in-process session (Node).")
    (stdio :initform nil :accessor connection-stdio-p
@@ -128,7 +130,7 @@
         (error 'repl-connection-error :message (format nil "cannot send ~A" method) :cause e)))
     id))
 
-(defun cdp-call (conn method &optional (params (obj)) &key (timeout *call-timeout*))
+(defun cdp-call (conn method &optional (params (obj)) (timeout *call-timeout*))
   "Send METHOD and wait for its result (a JSON object). An error reply is a
 REPL-REMOTE-ERROR, no reply within TIMEOUT seconds a REPL-TIMEOUT."
   (let* ((cell (list :waiting nil))
