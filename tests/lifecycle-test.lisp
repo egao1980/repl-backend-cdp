@@ -87,9 +87,29 @@
                           (ok (null (connection-process conn)))
                           (ok (equal (value-of conn "fromTheScript") "'already here'"))
                           (ok (equal (connection-info-implementation (repl-connection-info conn)) "Node.js")))
-                        (testing "it was not started with live edit"
-                          (ok (not (repl-capability-p conn :patch-live-frame)))
-                          (ok (repl-capability-p conn :restart-frame)))
+                        (testing "live edit is claimed exactly when this V8 does it without the flag"
+                          ;; Node 22 edits a script as it is; later ones want --inspector-live-edit
+                          (ok (repl-capability-p conn :restart-frame))
+                          (repl-compile-string conn (format nil "function attachedLive(x) {~%  debugger;~%  return x + 1;~%}")
+                                               :filename "/virtual/attached-live.js")
+                          (if (repl-capability-p conn :patch-live-frame)
+                              (progn
+                                (ok (typep (repl-eval conn "attachedLive(10)") 'debugger-state))
+                                (ok (compile-result-success-p
+                                     (repl-compile-string conn (format nil "function attachedLive(x) {~%  return x * 100;~%}")
+                                                          :filename "/virtual/attached-live.js")))
+                                (ok (equal (eval-result-values
+                                            (loop repeat 3
+                                                  for r = (repl-invoke-restart conn 1)
+                                                  unless (typep r 'debugger-state) return r))
+                                           '("1000"))))
+                              (let ((id (gethash "/virtual/attached-live.js" (repl-backend-cdp::connection-script-ids conn))))
+                                (ok (stringp id))
+                                (ok (signals (cdp-call conn "Debugger.setScriptSource"
+                                                       (repl-backend-cdp::obj "scriptId" id
+                                                                              "scriptSource" "function attachedLive(x) { return 0; }"))
+                                      'repl-remote-error))
+                                (ok (equal (value-of conn "attachedLive.toString().includes('x + 1')") "true")))))
                         (testing "output, the debugger and interrupt work as in a spawned one"
                           (ok (equal (eval-result-output (repl-eval conn "console.log('attached')"))
                                      (format nil "attached~%")))

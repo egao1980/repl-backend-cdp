@@ -20,6 +20,15 @@
         (first (eval-result-values r))
         r)))
 
+(deftest runtime-version
+  ;; first in the run: the log says what was tested
+  (with-node (conn)
+    (let ((info (repl-connection-info conn)))
+      (diag (format nil "Node ~A on ~A, live edit: ~:[no~;yes~]"
+                    (connection-info-version info) (software-type)
+                    (repl-capability-p conn :patch-live-frame)))
+      (ok (plusp (length (connection-info-version info)))))))
+
 (defun abort-stops (conn)
   (loop while (repl-debugger-state conn)
         do (handler-case (repl-invoke-restart conn 0)

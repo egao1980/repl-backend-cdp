@@ -457,9 +457,11 @@ is only resumed.
     ("Runtime.executionContextCreated"
      (let ((c (jget params "context")))
        (with-state (conn)
-         (push (make-context (jget c "id") (jget c "name") (and (jget c "auxData" "isDefault") t)
-                             (jget c "uniqueId"))
-               (connection-contexts conn)))))
+         ;; a context told twice is still one context
+         (setf (connection-contexts conn)
+               (cons (make-context (jget c "id") (jget c "name") (and (jget c "auxData" "isDefault") t)
+                                   (jget c "uniqueId"))
+                     (remove (jget c "id") (connection-contexts conn) :key #'context-id))))))
     ("Runtime.executionContextDestroyed" (handle-context-destroyed conn (jget params "executionContextId")))
     ("Runtime.executionContextsCleared"
      (with-state (conn)
