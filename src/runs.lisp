@@ -127,11 +127,10 @@ one of these (HANDLE-PAUSED resumes it), not the user's next evaluation.")
 (defun own-source (source)
   (format nil "~A~%//# sourceURL=~A" source *call-url*))
 
-(defun helper-call (conn function arguments &key remote await context pure)
+(defun helper-call (conn function arguments &key remote await context)
   "Call FUNCTION of the helper (of context id CONTEXT) with ARGUMENTS
 (CallArguments). → its value, or its RemoteObject with REMOTE. A throw is a
-REPL-REMOTE-ERROR. With PURE the runtime refuses side effects: a getter or a
-proxy trap of the argument that would change something makes the call throw."
+REPL-REMOTE-ERROR."
   (let ((reply (cdp-call conn "Runtime.callFunctionOn"
                          (obj "objectId" (helper-for conn context)
                               ;; V8 puts the declaration in parentheses: the comment goes inside
@@ -143,7 +142,6 @@ proxy trap of the argument that would change something makes the call throw."
                               "awaitPromise" (and await t)
                               "objectGroup" *object-group*
                               "generatePreview" (and remote t)
-                              "throwOnSideEffect" (if pure t :omit)
                               "silent" t))))
     (when (jget reply "exceptionDetails")
       (error 'repl-remote-error :reason (exception-details-text (jget reply "exceptionDetails"))))

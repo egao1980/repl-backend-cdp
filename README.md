@@ -102,9 +102,10 @@ Each connection reports what it can do (`repl-capabilities`).
 
 - `repl-describe`, `repl-arglist`, `repl-find-definitions` and the part of a `repl-completions` prefix before the last dot take a name path: identifiers joined by dots (`a`, `a.b.c`, `LookShape.prototype.area`).
 - Anything else (a call, an assignment, a comma, an operator, an index, a template string, `new`) signals `repl-remote-error` before anything is sent: "a look-up takes a name such as a.b.c; use repl-eval for an expression".
-- The name is read with V8's side-effect check on (`throwOnSideEffect`), and never without it. A getter or a proxy trap that would change something signals `repl-remote-error`: "getting X would run code (a getter or proxy); use repl-eval".
-- A proxy itself is refused the same way. `repl-find-definitions` of a proxy gives no location.
-- An object is described from what the protocol reports (preview, own property names): its getters show as accessors and are not called. A function is described by the helper under the same side-effect check.
+- The first identifier is read with V8's side-effect check on (`throwOnSideEffect`). Each further part comes from the property descriptors of the value so far (`Runtime.getProperties`): a data property is read, and an accessor signals `repl-remote-error`: "getting X would run code (a getter or proxy); use repl-eval". No getter is called.
+- A proxy is refused the same way. `repl-find-definitions` of a proxy gives no location.
+- Descriptions, parameter lists and property names are made from what the protocol reports (source text, preview, descriptors). Nothing of the value is called.
+- A global that is itself a getter that changes something (some lazy Node globals) is refused too: evaluate it once with `repl-eval`.
 - `repl-apropos` and a prefix without a dot read global names only.
 - `repl-eval`, `repl-eval-in-frame`, `repl-inspect` and the debugger evaluate as before.
 
