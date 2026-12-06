@@ -10,3 +10,6 @@ on:
 jobs:
   test:
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+    with:
+      # no container on Linux: the tests need Node, which the hosted VM has
+      ci-image: ""
