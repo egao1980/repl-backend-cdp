@@ -143,8 +143,12 @@
           "Node names its context TITLE[PID]; the title is node, or on Windows the console window's")
       (ok (member "NODE" (connection-info-features info) :test #'equal)))
     (testing "threads are the execution contexts"
-      (let ((threads (repl-list-threads conn)))
-        (ok (equal (mapcar #'thread-info-name threads)
-                   (list (connection-info-context (repl-connection-info conn)))))
+      (let* ((threads (repl-list-threads conn))
+             (main (connection-info-context (repl-connection-info conn))))
+        (ok (equal (thread-info-name (first threads)) main) "the main context is first")
         (ok (search "main context" (thread-info-status (first threads))))
-        (ok (integerp (thread-info-id (first threads))))))))
+        (ok (integerp (thread-info-id (first threads))))
+        ;; Node 22 on Windows has one more of its own, named internal
+        (ok (equal (remove "internal" (mapcar #'thread-info-name (rest threads)) :test #'equal) '())
+            "nothing else but Node's own internal context")
+        (ok (notany (lambda (thread) (search "main context" (thread-info-status thread))) (rest threads)))))))

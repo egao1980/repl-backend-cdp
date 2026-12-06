@@ -24,33 +24,65 @@
     (and port (plusp (length (second lines)))
          (format nil "ws://127.0.0.1:~D~A" port (second lines)))))
 
+(defparameter *quiet-browser-flags*
+  '("--use-mock-keychain" "--password-store=basic"
+    "--no-first-run" "--no-default-browser-check"
+    "--disable-background-networking" "--disable-component-update" "--disable-sync"
+    "--disable-default-apps" "--disable-extensions")
+  "Keep a test browser to itself: no login keychain (Chrome Safe Storage), no
+updater, no first-run work.")
+
+(defun remove-directory (directory &optional (seconds 10))
+  "Delete DIRECTORY and what is in it. A helper process of the browser may
+write there a moment longer, so retry for SECONDS. → true when gone"
+  (loop with deadline = (+ (get-internal-real-time) (* seconds internal-time-units-per-second))
+        do (handler-case (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)
+             (file-error () nil))
+           (unless (probe-file directory) (return t))
+           (when (> (get-internal-real-time) deadline) (return nil))
+           (sleep 0.2)))
+
+(defun ci-p ()
+  (flet ((set-p (name) (plusp (length (or (uiop:getenv name) "")))))
+    (or (set-p "GITHUB_ACTIONS") (set-p "CI"))))
+
+(defun browser-test-skip-reason ()
+  "NIL when the browser test should run. On CI the runner can be somebody's
+own machine: start a browser there only when CHROME_PATH asks for it."
+  (cond ((and (ci-p) (zerop (length (or (uiop:getenv "CHROME_PATH") ""))))
+         "on CI the browser test runs only when CHROME_PATH is set")
+        ((null (find-browser)) "no Chrome, Chromium or Edge (set CHROME_PATH)")))
+
 (defun call-with-browser-page (function)
   (process-backend-uiop:use-uiop-process-backend)
-  (with-temporary-directory (directory)
-    (let* ((profile (uiop:ensure-directory-pathname (merge-pathnames "profile" directory)))
-           (process (process-protocol:launch
-                     (list (find-browser) "--headless=new" "--remote-debugging-port=0"
-                           (format nil "--user-data-dir=~A" (uiop:native-namestring profile))
-                           "--no-first-run" "--no-default-browser-check"
-                           "--disable-background-networking" "--disable-sync" "about:blank")
-                     :output (merge-pathnames "browser.log" directory) :error-output :output
-                     :process-group (and (process-protocol:supports-p :process-group) t))))
-      (unwind-protect
-           (progn
-             (ok (wait-until (lambda () (browser-endpoint profile)) 30) "the browser started")
-             (let ((conn (repl-connect (make-cdp-backend) :url (browser-endpoint profile))))
-               (unwind-protect (funcall function conn)
-                 (repl-disconnect conn))))
-        (handler-bind ((process-protocol:process-group-error #'continue))
-          (process-protocol:kill process :force t :tree t))
-        (process-protocol:wait process :timeout 10)
-        ;; the browser's helpers let go of the profile a moment later
-        (sleep 0.5)))))
+  (let* ((directory (temporary-directory))
+         (profile (uiop:ensure-directory-pathname (merge-pathnames "profile" directory)))
+         (process (process-protocol:launch
+                   (append (list (find-browser) "--headless=new" "--remote-debugging-port=0"
+                                 (format nil "--user-data-dir=~A" (uiop:native-namestring profile)))
+                           *quiet-browser-flags*
+                           (list "about:blank"))
+                   :output (merge-pathnames "browser.log" directory) :error-output :output
+                   :process-group (and (process-protocol:supports-p :process-group) t))))
+    (unwind-protect
+         (progn
+           (ok (wait-until (lambda () (browser-endpoint profile)) 30) "the browser started")
+           (let ((conn (repl-connect (make-cdp-backend) :url (browser-endpoint profile))))
+             (unwind-protect (funcall function conn)
+               (repl-disconnect conn))))
+      ;; the whole group: the browser and its helper processes
+      (handler-bind ((process-protocol:process-group-error #'continue))
+        (process-protocol:kill process :force t :tree t))
+      (process-protocol:wait process :timeout 10)
+      (ok (not (process-protocol:alive-p process)) "the browser is gone")
+      (ok (remove-directory directory) "its profile is gone"))))
 
 (defmacro with-browser-page ((conn) &body body)
-  `(if (find-browser)
-       (call-with-browser-page (lambda (,conn) ,@body))
-       (skip "no Chrome, Chromium or Edge (set CHROME_PATH)")))
+  (let ((reason (gensym "REASON")))
+    `(let ((,reason (browser-test-skip-reason)))
+       (if ,reason
+           (skip ,reason)
+           (call-with-browser-page (lambda (,conn) ,@body))))))
 
 (defparameter *browser-phrases*
   (list :value '("1+2" "3")
