@@ -126,7 +126,6 @@ cl-repo test
 
 - Needs `node` on PATH. Without it every test is skipped.
 - The browser test runs when Chrome, Chromium or Edge is found (or `CHROME_PATH` is set). Otherwise it is skipped.
-- On CI (`GITHUB_ACTIONS` or `CI` set) the browser test runs only when `CHROME_PATH` is set.
 - The test browser is headless, has a temporary profile and is started with `--use-mock-keychain --password-store=basic` and the updater, sync and extensions off.
 
 ## License

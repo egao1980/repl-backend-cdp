@@ -42,17 +42,6 @@ write there a moment longer, so retry for SECONDS. → true when gone"
            (when (> (get-internal-real-time) deadline) (return nil))
            (sleep 0.2)))
 
-(defun ci-p ()
-  (flet ((set-p (name) (plusp (length (or (uiop:getenv name) "")))))
-    (or (set-p "GITHUB_ACTIONS") (set-p "CI"))))
-
-(defun browser-test-skip-reason ()
-  "NIL when the browser test should run. On CI the runner can be somebody's
-own machine: start a browser there only when CHROME_PATH asks for it."
-  (cond ((and (ci-p) (zerop (length (or (uiop:getenv "CHROME_PATH") ""))))
-         "on CI the browser test runs only when CHROME_PATH is set")
-        ((null (find-browser)) "no Chrome, Chromium or Edge (set CHROME_PATH)")))
-
 (defun call-with-browser-page (function)
   (process-backend-uiop:use-uiop-process-backend)
   (let* ((directory (temporary-directory))
@@ -78,11 +67,9 @@ own machine: start a browser there only when CHROME_PATH asks for it."
       (ok (remove-directory directory) "its profile is gone"))))
 
 (defmacro with-browser-page ((conn) &body body)
-  (let ((reason (gensym "REASON")))
-    `(let ((,reason (browser-test-skip-reason)))
-       (if ,reason
-           (skip ,reason)
-           (call-with-browser-page (lambda (,conn) ,@body))))))
+  `(if (find-browser)
+       (call-with-browser-page (lambda (,conn) ,@body))
+       (skip "no Chrome, Chromium or Edge (set CHROME_PATH)")))
 
 (defparameter *browser-phrases*
   (list :value '("1+2" "3")
