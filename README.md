@@ -103,6 +103,7 @@ Each connection reports what it can do (`repl-capabilities`).
 - `repl-describe`, `repl-arglist`, `repl-find-definitions` and the part of a `repl-completions` prefix before the last dot take a name path: identifiers joined by dots (`a`, `a.b.c`, `LookShape.prototype.area`).
 - Anything else (a call, an assignment, a comma, an operator, an index, a template string, `new`) signals `repl-remote-error` before anything is sent: "a look-up takes a name such as a.b.c; use repl-eval for an expression".
 - The first identifier is read with V8's side-effect check on (`throwOnSideEffect`). Each further part comes from the property descriptors of the value so far (`Runtime.getProperties`): a data property is read, and an accessor signals `repl-remote-error`: "getting X would run code (a getter or proxy); use repl-eval". No getter is called.
+- An export of a module (`myLib.f` after `repl-load-system`) is read: Node 22 and 24 report exports as accessors, so the helper checks `util.types.isModuleNamespaceObject` and reads the export. Reading an export runs no code. A page has no such check: there an export that V8 reports as an accessor is refused.
 - A proxy is refused the same way. `repl-find-definitions` of a proxy gives no location.
 - Descriptions, parameter lists and property names are made from what the protocol reports (source text, preview, descriptors). Nothing of the value is called.
 - A global that is itself a getter that changes something (some lazy Node globals) is refused too: evaluate it once with `repl-eval`.

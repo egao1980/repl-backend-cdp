@@ -52,6 +52,7 @@
 (deftest look-up-runs-no-code
   (with-node (conn)
     (repl-eval conn "globalThis.hits = []; globalThis.counter = 0; globalThis.lookGet = { get boom() { hits.push('getter'); return 1 }, plain: 2, nested: { deep: 3 } }; globalThis.lookProxy = new Proxy({}, { ownKeys() { hits.push('ownKeys'); return ['a'] }, get(t, k) { hits.push('get'); return undefined }, getOwnPropertyDescriptor() { hits.push('gopd'); return { value: 1, enumerable: true, configurable: true } }, getPrototypeOf() { hits.push('getPrototypeOf'); return null }, has() { hits.push('has'); return false } }); function lookFn(a, b) { return a + b }; class LookTag { get [Symbol.toStringTag]() { hits.push('tag'); return 'T' } }; globalThis.lookTagged = new LookTag(); 0")
+    (repl-eval conn "class Module { get boom() { hits.push('fake'); return 1 } get [Symbol.toStringTag]() { return 'Module' } }; globalThis.lookFake = new Module(); 0")
     (flet ((untouched (what)
              (ok (equal (value-of conn "JSON.stringify(hits) + ' ' + counter") "'[] 0'")
                  (format nil "~A ran nothing" what)))
@@ -85,7 +86,9 @@
                          (list "describe a proxy" (lambda () (repl-describe conn "lookProxy")))
                          (list "arglist of a proxy" (lambda () (repl-arglist conn "lookProxy")))
                          (list "completions of a proxy" (lambda () (repl-completions conn "lookProxy.")))
-                         (list "describe through a proxy" (lambda () (repl-describe conn "lookProxy.a"))))
+                         (list "describe through a proxy" (lambda () (repl-describe conn "lookProxy.a")))
+                         (list "describe a getter of an object that poses as a module"
+                               (lambda () (repl-describe conn "lookFake.boom"))))
               do (let ((text (refusal thunk)))
                    (ok (and text (search "would run code (a getter or proxy); use repl-eval" text)) what)
                    (untouched what))))

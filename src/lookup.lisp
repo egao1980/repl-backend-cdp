@@ -52,7 +52,9 @@ functions and calls nothing."
 
 (defun property-value (conn remote part path context)
   "RemoteObject of property PART of REMOTE; PATH is the name so far. A
-primitive has only built-in properties: those are read with side effects refused."
+primitive has only built-in properties: those are read with side effects
+refused. An export of a module namespace object is read through the helper:
+older V8 reports it as an accessor, and reading it runs no code."
   (cond ((equal (jget remote "subtype") "proxy")
          (would-run-code path))
         ((member (jget remote "type") '("undefined") :test #'equal)
@@ -64,9 +66,13 @@ primitive has only built-in properties: those are read with side effects refused
         ((jget remote "objectId")
          (let ((property (find part (object-properties conn remote)
                                :key (lambda (p) (and (not (jget p "symbol")) (jget p "name")))
-                               :test #'equal)))
+                               :test #'equal))
+               (context-id (resolve-context conn context)))
            (cond ((null property) (obj "type" "undefined"))
                  ((nth-value 1 (gethash "value" property)) (jget property "value"))
+                 ((helper-call conn "isModule" (list (remote-argument remote)) :context context-id)
+                  (helper-call conn "moduleExport" (list (remote-argument remote) (value-argument part))
+                               :remote t :context context-id))
                  (t (would-run-code path)))))
         (t
          (let* ((reply (evaluate-quietly conn path context))
