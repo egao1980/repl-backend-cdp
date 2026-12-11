@@ -100,12 +100,19 @@
 (defun past-deadline-p (deadline)
   (and deadline (>= (get-internal-real-time) deadline)))
 
-(defun mark-closed (conn reason)
-  (with-state (conn)
-    (unless (session-closed-p conn)
-      (setf (session-closed-p conn) t
-            (connection-close-reason conn) reason))
-    (wake conn)))
+(defun mark-closed (conn reason &key peer)
+  "Mark CONN closed with REASON and wake the waiters. PEER: the other side
+ended it (runtime exited, websocket closed or failed); then the listener
+gets :CLOSED once (repl-protocol 0.6.0). → true when this call closed it."
+  (let ((closed (with-state (conn)
+                  (prog1 (unless (session-closed-p conn)
+                           (setf (session-closed-p conn) t
+                                 (connection-close-reason conn) reason)
+                           t)
+                    (wake conn)))))
+    (when (and closed peer)
+      (notify-listener conn :closed reason))
+    closed))
 
 (defun require-open (conn)
   (when (session-closed-p conn)
@@ -175,7 +182,7 @@ REPL-REMOTE-ERROR, no reply within TIMEOUT seconds a REPL-TIMEOUT."
             (handle-reply conn id message)
             (handle-event conn (jget message "method") (jget message "params"))))
     (error (e)
-      (mark-closed conn (format nil "reader failed: ~A" e)))))
+      (mark-closed conn (format nil "reader failed: ~A" e) :peer t))))
 
 (defun open-websocket (conn)
   "Connect CONN's websocket and route its messages."
@@ -193,10 +200,10 @@ REPL-REMOTE-ERROR, no reply within TIMEOUT seconds a REPL-TIMEOUT."
              (when (stringp message) (handle-message conn message))))
     (ws:on websocket :close
            (lambda (&rest args)
-             (mark-closed conn (format nil "the websocket closed~@[ (~{~A~^ ~})~]" args))))
+             (mark-closed conn (format nil "the websocket closed~@[ (~{~A~^ ~})~]" args) :peer t)))
     (ws:on websocket :error
            (lambda (&rest args)
-             (mark-closed conn (format nil "websocket error~{ ~A~}" args))))
+             (mark-closed conn (format nil "websocket error~{ ~A~}" args) :peer t)))
     conn))
 
 (defun close-websocket (conn)

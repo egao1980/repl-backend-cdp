@@ -62,6 +62,65 @@
           (ok (repl-disconnect conn :kill t) "again is harmless")))
       (skip "node is not on PATH")))
 
+(defun closed-events (conn)
+  "Record CONN's :CLOSED events. → a function giving the reasons, oldest first."
+  (let ((lock (bt2:make-lock)) (seen '()))
+    (setf (repl-event-listener conn)
+          (lambda (kind data)
+            (when (eq kind :closed)
+              (bt2:with-lock-held (lock) (push data seen)))))
+    (lambda () (bt2:with-lock-held (lock) (reverse seen)))))
+
+(deftest closed-event
+  ;; 0.2.0: the runtime or its websocket going away reaches the listener as
+  ;; :CLOSED, once
+  (with-node (conn)
+    (testing "the process is killed from outside: one :closed with a reason"
+      (let ((seen (closed-events conn)))
+        (process-protocol:kill (connection-process conn) :force t)
+        (ok (wait-until (lambda () (funcall seen)) 10) ":closed within 10 s")
+        (ok (not (repl-connected-p conn)))
+        (ok (signals (repl-eval conn "1") 'repl-connection-error))
+        (sleep 0.2)
+        (ok (= 1 (length (funcall seen))))
+        (ok (stringp (first (funcall seen))))
+        (repl-disconnect conn :kill t)
+        (ok (= 1 (length (funcall seen))) "disconnect after it adds none"))))
+  (with-node (conn)
+    (testing "the runtime exits by itself"
+      (let ((seen (closed-events conn)))
+        (ok (signals (repl-eval conn "process.exit(3)" :timeout 10) 'repl-connection-error))
+        (ok (wait-until (lambda () (funcall seen)) 10))
+        (sleep 0.3)
+        (ok (= 1 (length (funcall seen)))))))
+  (with-node (conn)
+    (testing "a deliberate disconnect sends none"
+      (let ((seen (closed-events conn)))
+        (repl-disconnect conn)
+        (sleep 0.3)
+        (ok (null (funcall seen))))))
+  (with-node (conn)
+    (testing "nor does disconnect :kill"
+      (let ((seen (closed-events conn)))
+        (repl-disconnect conn :kill t)
+        (sleep 0.3)
+        (ok (null (funcall seen))))))
+  (if (node-available-p)
+      (testing "an attached target goes away: the websocket closes"
+        (multiple-value-bind (url process log) (launch-plain-node)
+          (unwind-protect
+               (let* ((conn (repl-connect (make-cdp-backend) :url url))
+                      (seen (closed-events conn)))
+                 (process-protocol:kill process :force t)
+                 (ok (wait-until (lambda () (funcall seen)) 10))
+                 (sleep 0.2)
+                 (ok (= 1 (length (funcall seen))))
+                 (repl-disconnect conn))
+            (ignore-errors (process-protocol:kill process :force t))
+            (ignore-errors (process-protocol:wait process :timeout 5))
+            (uiop:delete-file-if-exists log))))
+      (skip "node is not on PATH")))
+
 (defun launch-plain-node ()
   "A Node with its inspector on, running nothing of ours. → (values url process log)."
   (let* ((log (merge-pathnames (format nil "repl-cdp-test-~36R.log" (random (expt 36 8) (make-random-state t)))

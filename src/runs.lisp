@@ -432,7 +432,7 @@ is only resumed.
     ;; Node is exiting: it keeps its process until the inspector's clients
     ;; have gone, so hang up. (A browser page gets a new context on navigation.)
     (when (and gone (context-default-p gone) (connection-stdio-p conn))
-      (mark-closed conn "the runtime exited")
+      (mark-closed conn "the runtime exited" :peer t)
       (bt2:make-thread (lambda () (close-websocket conn)) :name "cdp hang up"))))
 
 (defun handle-event (conn method params)
