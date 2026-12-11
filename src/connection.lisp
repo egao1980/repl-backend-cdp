@@ -122,19 +122,29 @@ gets :CLOSED once (repl-protocol 0.6.0). → true when this call closed it."
 ;;; Sending
 
 (defun cdp-send (conn method &optional (params (obj)) cell)
-  "Send METHOD with PARAMS. CELL, when given, receives the reply. → message id."
+  "Send METHOD with PARAMS. CELL, when given, receives the reply. → message id.
+A failed write (or a websocket no longer open) closes CONN as the peer
+ending it: the listener gets :CLOSED once (0.2.1), then REPL-CONNECTION-ERROR."
   (require-open conn)
   (let ((id (with-state (conn)
               (let ((id (incf (connection-next-id conn))))
                 (when cell (setf (gethash id (connection-pending conn)) cell))
                 id))))
-    (handler-case
-        (bt2:with-lock-held ((connection-send-lock conn))
-          (ws:send (connection-websocket conn)
-                   (encode-json (obj "id" id "method" method "params" params))))
-      (ws-protocol:ws-error (e)
-        (with-state (conn) (remhash id (connection-pending conn)))
-        (error 'repl-connection-error :message (format nil "cannot send ~A" method) :cause e)))
+    (flet ((fail (problem cause)
+             (with-state (conn) (remhash id (connection-pending conn)))
+             (mark-closed conn (format nil "cannot send ~A: ~A" method problem) :peer t)
+             (error 'repl-connection-error
+                    :message (format nil "cannot send ~A: ~A" method problem) :cause cause)))
+      (let ((websocket (connection-websocket conn)))
+        ;; ws-backend-websocket-driver drops a send on a closed websocket
+        ;; without an error: check the state first
+        (unless (eq (ws:ready-state websocket) :open)
+          (fail (format nil "the websocket is ~(~A~)" (ws:ready-state websocket)) nil))
+        (handler-case
+            (bt2:with-lock-held ((connection-send-lock conn))
+              (ws:send websocket (encode-json (obj "id" id "method" method "params" params))))
+          (ws-protocol:ws-error (e)
+            (fail e e)))))
     id))
 
 (defun cdp-call (conn method &optional (params (obj)) (timeout *call-timeout*))

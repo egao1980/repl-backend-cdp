@@ -105,6 +105,28 @@
         (repl-disconnect conn :kill t)
         (sleep 0.3)
         (ok (null (funcall seen))))))
+  (with-node (conn)
+    (testing "a failed send closes the session: one :closed, the call errors (0.2.1)"
+      ;; a second websocket to the same runtime, closed, put under the
+      ;; session: its sends fail while our close handlers stay quiet
+      (let* ((seen (closed-events conn))
+             (ours (repl-backend-cdp::connection-websocket conn))
+             (dead (ws:connect (cdp-connection-url conn)
+                               :backend (ws-backend-websocket-driver:make-websocket-driver-backend)
+                               :transport :http/1.1)))
+        (unwind-protect
+             (progn
+               (ws:close dead)
+               (setf (repl-backend-cdp::connection-websocket conn) dead)
+               (ok (signals (repl-eval conn "1 + 1" :timeout 10) 'repl-connection-error))
+               (ok (not (repl-connected-p conn)))
+               (sleep 0.2)
+               (ok (= 1 (length (funcall seen))))
+               (ok (stringp (first (funcall seen))))
+               (ok (signals (repl-eval conn "1") 'repl-connection-error) "later calls error too")
+               (repl-disconnect conn :kill t)
+               (ok (= 1 (length (funcall seen))) "disconnect after it adds none"))
+          (ws:close ours)))))
   (if (node-available-p)
       (testing "an attached target goes away: the websocket closes"
         (multiple-value-bind (url process log) (launch-plain-node)
