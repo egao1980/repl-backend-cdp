@@ -97,6 +97,7 @@ Each connection reports what it can do (`repl-capabilities`).
 - `repl-load-system` loads a file, a package or a URL with `import()` and binds the module to a global (`./my-lib.mjs` → `myLib`).
 - `repl-compile-string` with `:filename` gives the code that name in stack traces and in `repl-find-definitions`.
 - The spawned Node reports an uncaught error from a timer and keeps running, as the Node REPL does.
+- When the runtime exits, is killed or its websocket closes, calls signal `repl-connection-error` and the listener gets `:closed` with a reason, once (0.2.0, repl-protocol 0.6.0). `repl-disconnect` sends none.
 
 ### What look-ups accept (0.1.1)
 
