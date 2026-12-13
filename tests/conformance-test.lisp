@@ -26,7 +26,12 @@
         :arglist '("setTimeout" "callback")
         :completions '("process.ver" "process.version")
         :apropos '("timeout" "setTimeout")
-        :trace '("conformanceR" "conformanceR(1, 2)" "conformanceR(1, 2)"))
+        :trace '("conformanceR" "conformanceR(1, 2)" "conformanceR(1, 2)")
+        :concurrent
+        (lambda (i)
+          (list (format nil "console.log('c~D-out'); ~D * 7" i i)
+                (format nil "~D" (* i 7))
+                (format nil "c~D-out" i))))
   "Phrases for Node.js.")
 
 (deftest node-conformance

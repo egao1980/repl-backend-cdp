@@ -68,7 +68,10 @@
         (dotimes (i 2)
           (ok (equal (aref results i)
                      (loop for n below 25 collect (princ-to-string (+ (* i 1000) n))))))))
-    (testing "an evaluation that waits does not block another"
+    (testing "calls take turns: an evaluation that waits finishes before the next (repl-protocol#60)"
+      ;; CDP output and pauses carry no request id, so repl-protocol 0.11 gives
+      ;; this backend's calls one at a time
+      (ok (not (repl-concurrent-p conn)))
       (let* ((slow nil)
              (thread (bt2:make-thread
                       (lambda ()
@@ -76,7 +79,6 @@
                       :name "cdp test slow eval")))
         (sleep 0.1)
         (ok (equal (value-of conn "1 + 1") "2"))
-        (ok (null slow))
         (bt2:join-thread thread)
         (ok (equal slow "'slow'"))))))
 
