@@ -90,7 +90,7 @@ Each connection reports what it can do (`repl-capabilities`).
 
 ## How it behaves
 
-- Calls from several Lisp threads on one connection run one at a time (repl-protocol 0.11.0, `repl-concurrent-p` false): CDP gives output and pauses no request id (repl-protocol#60).
+- Calls from several Lisp threads on one connection run one at a time (repl-protocol 0.11.1, `repl-concurrent-p` false): CDP gives output and pauses no request id (repl-protocol#60). So an evaluation that awaits a promise now holds the next one until it settles.
 - Evaluation is like the Node REPL: top-level `await`, `let` / `const` / `class` can be declared again.
 - Values print with `util.inspect` in Node. A page has a small printer of its own in the same style.
 - Output: `console.*` and `process.stdout` / `process.stderr` writes. Output between evaluations goes to `repl-output` and the `:output` event.
