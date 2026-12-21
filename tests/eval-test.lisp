@@ -165,7 +165,7 @@
 
 (deftest load-units
   (with-node (conn)
-    (with-temporary-directory (directory)
+    (with-fixture (directory temporary-directory)
       (let ((esm (merge-pathnames "my-unit.mjs" directory))
             (cjs (merge-pathnames "old_unit.cjs" directory)))
         (testing "a built-in module by name"
@@ -230,7 +230,7 @@
           (ok (not (compile-result-success-p c)))
           (ok (search "at load" (compiler-note-message (first (compile-result-notes c))))))))
     (testing "compile-file"
-      (with-temporary-directory (directory)
+      (with-fixture (directory temporary-directory)
         (let ((good (write-file (merge-pathnames "good.js" directory) "function fromGoodFile() { return 'good'; }"))
               (bad (write-file (merge-pathnames "bad.js" directory) (format nil "let ok = 1;~%let = ;"))))
           (let ((c (repl-compile-file conn good)))

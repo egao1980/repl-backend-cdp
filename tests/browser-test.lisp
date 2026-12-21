@@ -42,33 +42,31 @@ write there a moment longer, so retry for SECONDS. → true when gone"
            (when (> (get-internal-real-time) deadline) (return nil))
            (sleep 0.2)))
 
-(defun call-with-browser-page (function)
+(deffixture browser-page (temporary-directory)
+  "A connection to a fresh page of a test browser."
   (process-backend-uiop:use-uiop-process-backend)
-  (let* ((directory (temporary-directory))
-         (profile (uiop:ensure-directory-pathname (merge-pathnames "profile" directory)))
+  (let* ((profile (uiop:ensure-directory-pathname (merge-pathnames "profile" temporary-directory)))
          (process (process-protocol:launch
                    (append (list (find-browser) "--headless=new" "--remote-debugging-port=0"
                                  (format nil "--user-data-dir=~A" (uiop:native-namestring profile)))
                            *quiet-browser-flags*
                            (list "about:blank"))
-                   :output (merge-pathnames "browser.log" directory) :error-output :output
+                   :output (merge-pathnames "browser.log" temporary-directory) :error-output :output
                    :process-group (and (process-protocol:supports-p :process-group) t))))
-    (unwind-protect
-         (progn
-           (ok (wait-until (lambda () (browser-endpoint profile)) 30) "the browser started")
-           (let ((conn (repl-connect (make-cdp-backend) :url (browser-endpoint profile))))
-             (unwind-protect (funcall function conn)
-               (repl-disconnect conn))))
-      ;; the whole group: the browser and its helper processes
-      (handler-bind ((process-protocol:process-group-error #'continue))
-        (process-protocol:kill process :force t :tree t))
-      (process-protocol:wait process :timeout 10)
-      (ok (not (process-protocol:alive-p process)) "the browser is gone")
-      (ok (remove-directory directory) "its profile is gone"))))
+    (ok (wait-until (lambda () (browser-endpoint profile)) 30) "the browser started")
+    (let ((conn (repl-connect (make-cdp-backend) :url (browser-endpoint profile))))
+      (yield conn)
+      (repl-disconnect conn))
+    ;; the whole group: the browser and its helper processes
+    (handler-bind ((process-protocol:process-group-error #'continue))
+      (process-protocol:kill process :force t :tree t))
+    (process-protocol:wait process :timeout 10)
+    (ok (not (process-protocol:alive-p process)) "the browser is gone")
+    (ok (remove-directory temporary-directory) "its profile is gone")))
 
 (defmacro with-browser-page ((conn) &body body)
   `(if (find-browser)
-       (call-with-browser-page (lambda (,conn) ,@body))
+       (with-fixture (,conn browser-page) ,@body)
        (skip "no Chrome, Chromium or Edge (set CHROME_PATH)")))
 
 (defparameter *browser-phrases*

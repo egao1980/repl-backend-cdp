@@ -204,7 +204,7 @@
                             (ok (eval-result-aborted-p r)))
                           (ok (equal (value-of conn "1 + 2") "3")))
                         (testing "a file loads without the bootstrap's require"
-                          (with-temporary-directory (directory)
+                          (with-fixture (directory temporary-directory)
                             (let ((file (write-file (merge-pathnames "attached-unit.mjs" directory)
                                                     "export const where = 'attached';")))
                               (repl-load-system conn (uiop:native-namestring file))

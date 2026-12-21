@@ -1,2 +1,2 @@
 (defpackage #:repl-backend-cdp/tests
-  (:use #:cl #:rove #:repl-protocol #:repl-backend-cdp))
+  (:use #:cl #:rove #:rove-fixtures #:repl-protocol #:repl-backend-cdp))

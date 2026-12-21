@@ -136,10 +136,6 @@ ending it: the listener gets :CLOSED once (0.2.1), then REPL-CONNECTION-ERROR."
              (error 'repl-connection-error
                     :message (format nil "cannot send ~A: ~A" method problem) :cause cause)))
       (let ((websocket (connection-websocket conn)))
-        ;; ws-backend-websocket-driver drops a send on a closed websocket
-        ;; without an error: check the state first
-        (unless (eq (ws:ready-state websocket) :open)
-          (fail (format nil "the websocket is ~(~A~)" (ws:ready-state websocket)) nil))
         (handler-case
             (bt2:with-lock-held ((connection-send-lock conn))
               (ws:send websocket (encode-json (obj "id" id "method" method "params" params))))

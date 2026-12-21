@@ -3,14 +3,17 @@
 (defun node-available-p ()
   (nth-value 1 (find-program "node")))
 
-(defmacro with-node ((conn &rest spawn-args) &body body)
+(deffixture node ()
+  "A freshly spawned Node session."
+  (process-backend-uiop:use-uiop-process-backend)
+  (let ((conn (repl-spawn (make-cdp-backend))))
+    (yield conn)
+    (repl-disconnect conn :kill t)))
+
+(defmacro with-node ((conn) &body body)
   "Run BODY with CONN, a freshly spawned Node. Skipped when there is no node."
   `(if (node-available-p)
-       (progn
-         (process-backend-uiop:use-uiop-process-backend)
-         (let ((,conn (repl-spawn (make-cdp-backend) ,@spawn-args)))
-           (unwind-protect (progn ,@body)
-             (repl-disconnect ,conn :kill t))))
+       (with-fixture (,conn node) ,@body)
        (skip "node is not on PATH")))
 
 (defun value-of (conn code &rest keys)
@@ -37,7 +40,7 @@
 (defun frame-line (conn &optional (frame 0))
   (source-location-line (repl-frame-source conn frame)))
 
-(defun temporary-directory ()
+(defun make-temporary-directory ()
   (let ((directory (uiop:ensure-directory-pathname
                     (uiop:merge-pathnames*
                      (format nil "repl-cdp-test-~36R/" (random (expt 36 8) (make-random-state t)))
@@ -45,15 +48,16 @@
     (ensure-directories-exist directory)
     directory))
 
+(deffixture temporary-directory ()
+  "A fresh directory, deleted afterwards."
+  (let ((directory (make-temporary-directory)))
+    (yield directory)
+    (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))
+
 (defun write-file (path text)
   (with-open-file (out path :direction :output :if-exists :supersede :external-format :utf-8)
     (write-string text out))
   path)
-
-(defmacro with-temporary-directory ((var) &body body)
-  `(let ((,var (temporary-directory)))
-     (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,var :validate t :if-does-not-exist :ignore))))
 
 (defun wait-until (predicate &optional (seconds 5))
   (loop with deadline = (+ (get-internal-real-time) (* seconds internal-time-units-per-second))
