@@ -95,16 +95,6 @@ not enough."
          (end (and start (position-if (lambda (c) (member c '(#\Newline #\Return #\Space))) text :start start))))
     (and end (subseq text start end))))
 
-(defun remove-log-file (file &optional (seconds 5))
-  "Delete FILE. Windows refuses while the dying runtime still has it open, so
-retry for SECONDS. → true when gone"
-  (loop with deadline = (deadline-after seconds)
-        do (unless (probe-file file) (return t))
-           (handler-case (progn (delete-file file) (return t))
-             (file-error ()
-               (when (past-deadline-p deadline) (return nil))
-               (sleep 0.1)))))
-
 (defun kill-process (process)
   (when process
     (handler-case
@@ -128,7 +118,7 @@ retry for SECONDS. → true when gone"
            (process (handler-case
                         (process-protocol:launch
                          argv :output log :error-output :output :directory directory :env env
-                              :process-group (and (process-protocol:supports-p :process-group) t))
+                         :process-group (and (process-protocol:supports-p :process-group) t))
                       ;; SBCL's RUN-PROGRAM signals a SIMPLE-ERROR for a program it cannot run
                       ((or process-protocol:process-error file-error simple-error) (e)
                         (error 'repl-spawn-error :message (format nil "cannot run ~{~A~^ ~}" argv)
@@ -139,13 +129,13 @@ retry for SECONDS. → true when gone"
           (when url (return (values url process log))))
         (unless (process-protocol:alive-p process)
           (let ((text (file-text log)))
-            (remove-log-file log)
+            (uiop:delete-file-if-exists log)
             (error 'repl-spawn-error :message "the runtime exited before its inspector was ready"
                                      :log (text-tail text))))
         (when (past-deadline-p deadline)
           (kill-process process)
           (let ((text (file-text log)))
-            (remove-log-file log)
+            (uiop:delete-file-if-exists log)
             (error 'repl-spawn-error :message (format nil "no inspector URL after ~D s" timeout)
                                      :log (text-tail text))))
         (sleep 0.05)))))
@@ -173,14 +163,14 @@ js/bootstrap.js, and attach. Needs a process-protocol backend."
                conn)
           (unless ready
             (kill-process process)
-            (remove-log-file log)))))))
+            (uiop:delete-file-if-exists log)))))))
 
 (defmethod repl-disconnect ((conn cdp-connection) &key kill)
   (close-websocket conn)
   (when (and kill (connection-process conn))
     (kill-process (connection-process conn))
     (when (connection-log-file conn)
-      (remove-log-file (connection-log-file conn))))
+      (uiop:delete-file-if-exists (connection-log-file conn))))
   t)
 
 ;;; What the session is
