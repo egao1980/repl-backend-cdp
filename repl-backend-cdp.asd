@@ -31,7 +31,7 @@
 (defsystem "repl-backend-cdp/tests"
   :depends-on ("repl-backend-cdp" "repl-protocol/conformance"
                (:version "process-backend-uiop" "0.3.9")
-               "rove" (:version "rove-fixtures" "0.1.1"))
+               (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
