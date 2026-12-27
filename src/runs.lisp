@@ -355,6 +355,13 @@ is only resumed.
          :resume)
         (t :terminate)))
 
+(defun output-so-far (conn run)
+  "What RUN wrote until now; its result still gets all of it."
+  (with-state (conn)
+    (let ((text (get-output-stream-string (run-output run))))
+      (write-string text (run-output run))
+      text)))
+
 (defun make-stop (conn params run)
   (let* ((reason (or (jget params "reason") "other"))
          (all (jlist (jget params "callFrames")))
@@ -373,6 +380,8 @@ is only resumed.
      :continuations (if run (list (run-token run)) '())
      :exception (and exceptionp data)
      :abort-mode abort-mode
+     :output
+     (if run (output-so-far conn run) "")
      :call-frames frames
      :condition (cond ((and exceptionp data)
                        (first-lines (or (jget data "description") (remote-brief data))))

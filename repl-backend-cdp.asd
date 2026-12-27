@@ -1,9 +1,9 @@
 (defsystem "repl-backend-cdp"
-  :version "0.3.1"
+  :version "0.4.0"
   :description "Chrome DevTools Protocol backend for repl-protocol: a live JavaScript runtime (Node.js, a browser page) as a REPL session with the V8 debugger"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "repl-protocol" "0.11.1")
+  :depends-on ((:version "repl-protocol" "0.18.0")
                "process-protocol"
                "ws-protocol"
                (:version "ws-backend-websocket-driver" "0.9.0")
