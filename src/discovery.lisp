@@ -28,7 +28,7 @@ straight there: no proxy, no redirect."
                 (refuse-connection nil "~A did not answer with a list of targets" url))
               (jlist targets))))
       ((or http-protocol:http-error http-protocol:http-protocol-error repl-protocol-error) (e)
-        (refuse-connection e "cannot list the targets at ~A: ~A" address e)))))
+        (refuse-connection e "cannot list the targets at ~A" address)))))
 
 (defun target-url (target address)
   "The websocket URL of TARGET at ADDRESS, or NIL when it has none (another client
