@@ -118,7 +118,7 @@ Restart 1, CONTINUE: resume; an exception propagates to the evaluation."
     (unless (and (integerp restart) (< -1 restart count))
       (error 'repl-invalid-restart :index restart :count count))
     (if (zerop restart)
-        (let ((reason (format nil "Aborted: ~A" (debugger-state-condition state))))
+        (let ((reason (princ-to-string (debugger-state-condition state))))
           (when run (setf (run-abort-reason run) reason))
           (resume-stop conn state
                        (if (eq (state-abort-mode state) :terminate)

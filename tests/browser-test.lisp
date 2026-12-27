@@ -124,6 +124,12 @@ write there a moment longer, so retry for SECONDS. → true when gone"
                (ok (null (connection-info-pid (repl-connection-info page)))
                    "a page's endpoint does not tell the pid")
             (repl-disconnect page)))))
+    (testing "the browser's port alone gives its page"
+      (let* ((http-protocol:*http-backend* (real-http-backend))
+             (page (repl-connect (make-cdp-backend) :port (url-port (cdp-connection-url conn)))))
+        (unwind-protect
+             (ok (equal (cdp-connection-url page) (cdp-connection-url conn)))
+          (repl-disconnect page))))
     (repl-protocol/conformance:run-capability-conformance conn *browser-phrases*)
     (testing "the page"
       (ok (equal (value-of conn "document.body.tagName") "'BODY'"))

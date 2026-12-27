@@ -69,22 +69,23 @@ NIL. Only this endpoint tells the pid, a page's does not."
       (close-websocket conn))))
 
 (defmethod repl-connect ((backend cdp-backend) &key host port url)
-  "Attach to a CDP websocket endpoint. URL is ws://HOST:PORT/ID (what
-`node --inspect` prints), a page endpoint ws://HOST:PORT/devtools/page/ID, or
-a browser endpoint ws://HOST:PORT/devtools/browser/ID: then its first page.
-The inspector takes no connection without the id, so HOST and PORT alone are
-not enough."
-  (declare (ignore host port))
-  (unless url
+  "Attach to a CDP endpoint. URL is ws://HOST:PORT/ID (what `node --inspect`
+prints), a page endpoint ws://HOST:PORT/devtools/page/ID, or a browser endpoint
+ws://HOST:PORT/devtools/browser/ID: then its first page.
+Without URL, the inspector at HOST (default 127.0.0.1) and PORT is asked for its
+targets, through HTTP-PROTOCOL:*HTTP-BACKEND*: the first page of a browser, or
+the only target of a Node."
+  (unless (or url port)
     (error 'repl-connection-error
-           :message "give :url, the endpoint's websocket URL (the inspector accepts no connection without the target id in it)"))
-  (if (search "/devtools/browser/" url)
-      (multiple-value-bind (pages pid) (browser-pages url)
-        (unless pages
-          (error 'repl-connection-error
-                 :message (format nil "the browser at ~A has no page" url)))
-        (open-connection backend (first pages) :browser-pid pid))
-      (open-connection backend url)))
+           :message "give :port (and :host when it is not this machine), or :url, the endpoint's websocket URL"))
+  (let ((url (or url (discover-target-url host port))))
+    (if (search "/devtools/browser/" url)
+        (multiple-value-bind (pages pid) (browser-pages url)
+          (unless pages
+            (error 'repl-connection-error
+                   :message (format nil "the browser at ~A has no page" url)))
+          (open-connection backend (first pages) :browser-pid pid))
+        (open-connection backend url))))
 
 ;;; Spawn
 

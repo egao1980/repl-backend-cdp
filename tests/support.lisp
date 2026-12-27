@@ -64,3 +64,11 @@
         thereis (funcall predicate)
         until (> (get-internal-real-time) deadline)
         do (sleep 0.05)))
+
+(defun url-port (url)
+  "The port of ws://HOST:PORT/…"
+  (parse-integer url :start (1+ (position #\: url :start 5)) :junk-allowed t))
+
+(defun real-http-backend ()
+  (setf http-backend-async:*event-backend-maker* #'event-backend-libuv:make-libuv-backend)
+  (http-backend-async:make-async-backend))
