@@ -34,6 +34,10 @@
   (handler-case (progn (funcall thunk) nil)
     (repl-connection-error (e) (princ-to-string e))))
 
+(defun count-matches (needle text)
+  (loop for start = (search needle text) then (search needle text :start2 (1+ start))
+        while start count t))
+
 (deftest discovery-address
   (testing "no host: the loopback address"
     (multiple-value-bind (url asked)
@@ -84,7 +88,12 @@
       (ok (search "*http-backend*" (refusal (lambda () (repl-connect (make-cdp-backend) :port 9222)))))))
   (testing "nobody listens"
     (let ((http-protocol:*http-backend* (real-http-backend)))
-      (ok (refusal (lambda () (repl-connect (make-cdp-backend) :port 1)))))))
+      (let ((condition (handler-case (repl-connect (make-cdp-backend) :port 1)
+                         (repl-connection-error (e) e))))
+        (ok (typep condition 'repl-connection-error))
+        (ok (= 1 (count-matches (princ-to-string (repl-connection-error-cause condition))
+                                (princ-to-string condition)))
+            "the cause is told once")))))
 
 (deftest attach-by-port
   (if (node-available-p)
