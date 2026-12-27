@@ -42,8 +42,9 @@ write there a moment longer, so retry for SECONDS. → true when gone"
            (when (> (get-internal-real-time) deadline) (return nil))
            (sleep 0.2)))
 
-(deffixture browser-page (temporary-directory)
-  "A connection to a fresh page of a test browser."
+(deffixture browser (temporary-directory)
+  "A headless test browser: (process profile-directory). Nothing runs between
+the launch and the yield, so the browser is stopped however its users fail (#17)."
   (process-backend-uiop:use-uiop-process-backend)
   (let* ((profile (uiop:ensure-directory-pathname (merge-pathnames "profile" temporary-directory)))
          (process (process-protocol:launch
@@ -53,10 +54,7 @@ write there a moment longer, so retry for SECONDS. → true when gone"
                            (list "about:blank"))
                    :output (merge-pathnames "browser.log" temporary-directory) :error-output :output
                    :process-group (and (process-protocol:supports-p :process-group) t))))
-    (ok (wait-until (lambda () (browser-endpoint profile)) 30) "the browser started")
-    (let ((conn (repl-connect (make-cdp-backend) :url (browser-endpoint profile))))
-      (yield conn)
-      (repl-disconnect conn))
+    (yield (list process profile))
     ;; the whole group: the browser and its helper processes
     (handler-bind ((process-protocol:process-group-error #'continue))
       (process-protocol:kill process :force t :tree t))
@@ -64,10 +62,33 @@ write there a moment longer, so retry for SECONDS. → true when gone"
     (ok (not (process-protocol:alive-p process)) "the browser is gone")
     (ok (remove-directory temporary-directory) "its profile is gone")))
 
+(deffixture browser-page (browser)
+  "A connection to a fresh page of a test browser."
+  (let ((profile (second browser)))
+    (ok (wait-until (lambda () (browser-endpoint profile)) 30) "the browser started")
+    (let ((conn (repl-connect (make-cdp-backend) :url (browser-endpoint profile))))
+      (yield conn)
+      (repl-disconnect conn))))
+
 (defmacro with-browser-page ((conn) &body body)
   `(if (find-browser)
        (with-fixture (,conn browser-page) ,@body)
        (skip "no Chrome, Chromium or Edge (set CHROME_PATH)")))
+
+(defvar *failed-browser* nil "The browser process BROKEN-PAGE saw.")
+
+(deffixture broken-page (browser)
+  "A page whose connect fails."
+  (setf *failed-browser* (first browser))
+  (yield (repl-connect (make-cdp-backend) :url "ws://127.0.0.1:1/nothing")))
+
+(deftest browser-gone-after-a-failed-connect
+  (if (find-browser)
+      (let ((*failed-browser* nil))
+        (ok (signals (with-fixture (conn broken-page) conn) 'repl-connection-error))
+        (ok *failed-browser* "the browser was launched")
+        (ok (not (process-protocol:alive-p *failed-browser*)) "and is stopped (#17)"))
+      (skip "no Chrome, Chromium or Edge (set CHROME_PATH)")))
 
 (defparameter *browser-phrases*
   (list :value '("1+2" "3")
