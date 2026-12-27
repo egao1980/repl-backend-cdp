@@ -4,7 +4,7 @@ A [repl-protocol](https://github.com/egao1980/repl-protocol) backend for JavaScr
 It talks to a running V8 over the Chrome DevTools Protocol (CDP):
 
 - Node.js started for you (`repl-spawn`), with `--inspect`
-- any CDP websocket endpoint you already have (`repl-connect :url`): a `node --inspect` process, a Chrome / Chromium / Edge page
+- one that already runs, by port (`repl-connect :port`) or by websocket URL (`:url`): a `node --inspect` process, a Chrome / Chromium / Edge page
 
 You get a REPL session with state, console output, interrupt and the real V8 debugger.
 
@@ -29,6 +29,14 @@ Alpha quality. Tested with Node 22, 24 and 26 (CI: Linux, macOS, Windows) and Ch
 Attach to something that already runs:
 
 ```lisp
+;; by port (0.3.0): the inspector is asked for its targets over HTTP, so set an HTTP backend
+(asdf:load-system "http-backend-async")
+(asdf:load-system "event-backend-libuv")
+(setf http-backend-async:*event-backend-maker* #'event-backend-libuv:make-libuv-backend
+      http-protocol:*http-backend* (http-backend-async:make-async-backend))
+(repl-connect (make-cdp-backend) :port 9229)               ; node --inspect
+(repl-connect (make-cdp-backend) :port 9222)               ; a browser: its first page
+
 ;; node --inspect prints: Debugger listening on ws://127.0.0.1:9229/5f0c…
 (repl-connect (make-cdp-backend) :url "ws://127.0.0.1:9229/5f0c…")
 
@@ -117,6 +125,7 @@ Each connection reports what it can do (`repl-capabilities`).
 
 - Stops: an uncaught exception, a rejected promise, a `debugger` statement.
 - Restarts: 0 `ABORT`, 1 `CONTINUE`.
+- The reason of an aborted result is the bare condition text (0.3.0): `TypeError: …`, without `Aborted: ` in front, as in the other backends.
 - `ABORT` at an exception ends the evaluation with that exception. At a `debugger` statement or a step it terminates the code.
 - `repl-step` modes: `:into`, `:next`, `:out`.
 
@@ -130,7 +139,8 @@ Each connection reports what it can do (`repl-capabilities`).
 - A pause inside a Node timer or I/O callback cannot be terminated (Node crashes). `ABORT` resumes there, and the restart says so.
 - A value set with `repl-eval-in-frame` may not show in `repl-frame-locals` at an exception stop.
 - Strings longer than 10000 characters are cut in printed values, as `util.inspect` does.
-- `repl-connect` needs the full websocket URL. Host and port alone are not enough: the inspector wants the target id.
+- `repl-connect :port` takes the first page of a browser or the only target of a Node. With several Node targets it lists their URLs in the error. To choose another page, give its `:url`.
+- The inspector has no password, so the port is looked for on `127.0.0.1` unless you name a `:host`. No proxy and no redirect; the connection goes to the host and port you gave, whatever the list says.
 - One V8 pause at a time, so the debugger level is always 1.
 
 ## Tests

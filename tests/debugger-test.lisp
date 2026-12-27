@@ -76,7 +76,7 @@
         (ok (typep state 'debugger-state))
         (let ((r (repl-invoke-restart conn 0)))
           (ok (eval-result-aborted-p r))
-          (ok (equal (eval-result-reason r) "Aborted: RangeError: inner 42"))
+          (ok (equal (eval-result-reason r) "RangeError: inner 42"))
           (ok (equal (eval-result-output r) (format nil "before~%"))))))
     (testing "not in the debugger"
       (ok (null (repl-debugger-state conn)))
@@ -158,7 +158,7 @@
         (ok (equal (restart-info-description (first (debugger-state-restarts state))) "Stop the evaluation."))
         (let ((r (repl-invoke-restart conn 0)))
           (ok (eval-result-aborted-p r))
-          (ok (equal (eval-result-reason r) "Aborted: Paused: debugger statement or breakpoint"))
+          (ok (equal (eval-result-reason r) "Paused: debugger statement or breakpoint"))
           (ok (equal (eval-result-output r) (format nil "started~%")))))
       (ok (equal (value-of conn "stepLeaf(2)") "3"))
       (testing "also after an await, in a continuation"
@@ -284,5 +284,5 @@
                    "End the evaluation with this exception."))
         (let ((r (repl-invoke-restart conn 0)))
           (ok (eval-result-aborted-p r))
-          (ok (equal (eval-result-reason r) "Aborted: Error: left alone"))))
+          (ok (equal (eval-result-reason r) "Error: left alone"))))
       (ok (equal (value-of conn "1 + 2") "3")))))
