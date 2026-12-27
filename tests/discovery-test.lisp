@@ -88,8 +88,12 @@
       (ok (search "*http-backend*" (refusal (lambda () (repl-connect (make-cdp-backend) :port 9222)))))))
   (testing "nobody listens"
     (let ((http-protocol:*http-backend* (real-http-backend)))
-      (let ((message (refusal (lambda () (repl-connect (make-cdp-backend) :port 1)))))
-        (ok (= 1 (count-matches "connect failed" message)) "the cause is told once")))))
+      (let ((condition (handler-case (repl-connect (make-cdp-backend) :port 1)
+                         (repl-connection-error (e) e))))
+        (ok (typep condition 'repl-connection-error))
+        (ok (= 1 (count-matches (princ-to-string (repl-connection-error-cause condition))
+                                (princ-to-string condition)))
+            "the cause is told once")))))
 
 (deftest attach-by-port
   (if (node-available-p)
