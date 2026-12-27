@@ -95,6 +95,7 @@ Each connection reports what it can do (`repl-capabilities`).
 - Values print with `util.inspect` in Node. A page has a small printer of its own in the same style.
 - Output: `console.*` and `process.stdout` / `process.stderr` writes. Output between evaluations goes to `repl-output` and the `:output` event.
 - `:context` names an execution context (in Node: one made by `vm.createContext(obj, {name})`).
+- `repl-connection-info` of a page (0.2.5): the context is the page's URL without query and fragment, and that name works as `:context`. The pid is the browser's, when you connected through the browser endpoint; a page endpoint does not tell it, so there it is `NIL`.
 - `repl-load-system` loads a file, a package or a URL with `import()` and binds the module to a global (`./my-lib.mjs` → `myLib`).
 - `repl-compile-string` with `:filename` gives the code that name in stack traces and in `repl-find-definitions`.
 - The spawned Node reports an uncaught error from a timer and keeps running, as the Node REPL does.

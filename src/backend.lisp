@@ -49,16 +49,23 @@
                 conn)
       (unless ready (close-websocket conn)))))
 
-(defun browser-page-urls (browser-url)
-  "Websocket URLs of the pages of the browser at BROWSER-URL (its
-/devtools/browser/ID endpoint), from Target.getTargets."
+(defun browser-pages (browser-url)
+  "→ (values urls pid) of the browser at BROWSER-URL (its /devtools/browser/ID
+endpoint): the websocket URLs of its pages, and the pid of its main process or
+NIL. Only this endpoint tells the pid, a page's does not."
   (let ((conn (make-instance 'cdp-connection :url browser-url))
         (base (subseq browser-url 0 (search "/devtools/browser/" browser-url))))
     (open-websocket conn)
     (unwind-protect
-         (loop for target in (jlist (jget (cdp-call conn "Target.getTargets") "targetInfos"))
-               when (equal (jget target "type") "page")
-                 collect (format nil "~A/devtools/page/~A" base (jget target "targetId")))
+         (values
+          (loop for target in (jlist (jget (cdp-call conn "Target.getTargets") "targetInfos"))
+                when (equal (jget target "type") "page")
+                  collect (format nil "~A/devtools/page/~A" base (jget target "targetId")))
+          (handler-case
+              (jget (find "browser" (jlist (jget (cdp-call conn "SystemInfo.getProcessInfo") "processInfo"))
+                          :key (lambda (process) (jget process "type")) :test #'equal)
+                    "id")
+            (repl-remote-error () nil)))
       (close-websocket conn))))
 
 (defmethod repl-connect ((backend cdp-backend) &key host port url)
@@ -71,12 +78,13 @@ not enough."
   (unless url
     (error 'repl-connection-error
            :message "give :url, the endpoint's websocket URL (the inspector accepts no connection without the target id in it)"))
-  (open-connection backend
-                   (if (search "/devtools/browser/" url)
-                       (or (first (browser-page-urls url))
-                           (error 'repl-connection-error
-                                  :message (format nil "the browser at ~A has no page" url)))
-                       url)))
+  (if (search "/devtools/browser/" url)
+      (multiple-value-bind (pages pid) (browser-pages url)
+        (unless pages
+          (error 'repl-connection-error
+                 :message (format nil "the browser at ~A has no page" url)))
+        (open-connection backend (first pages) :browser-pid pid))
+      (open-connection backend url)))
 
 ;;; Spawn
 
@@ -198,13 +206,18 @@ js/bootstrap.js, and attach. Needs a process-protocol backend."
          (slash (and browser (position #\/ browser)))
          (context (if (cdp-connection-default-context conn)
                       (princ-to-string (cdp-connection-default-context conn))
-                      (let ((main (main-context conn))) (and main (context-name main)))))
+                      (let* ((main (main-context conn)) (name (and main (context-name main))))
+                        (if (and browser (equal name ""))
+                            (page-name conn)
+                            name))))
          (process (connection-process conn)))
     (make-instance 'connection-info
                    :language :javascript
                    :implementation (if slash (subseq browser 0 slash) (jget info "implementation"))
                    :version (if slash (subseq browser (1+ slash)) (jget info "version"))
-                   :pid (or (jget info "pid") (and process (process-protocol:pid process)))
+                   :pid (or (jget info "pid")
+                            (and process (process-protocol:pid process))
+                            (connection-browser-pid conn))
                    :features (append (when (node-connection-p conn) '("NODE"))
                                      (when (connection-live-edit-p conn) '("LIVE-EDIT")))
                    :context context)))

@@ -25,12 +25,15 @@
 (defun make-cdp-backend (&key (command '("node")) (live-edit t))
   (make-instance 'cdp-backend :command command :live-edit live-edit))
 
-(defstruct (context (:constructor make-context (id name default-p unique-id)))
-  "An execution context, from Runtime.executionContextCreated."
-  id name default-p unique-id)
+(defstruct (context (:constructor make-context (id name default-p unique-id frame-id)))
+  "An execution context, from Runtime.executionContextCreated. FRAME-ID, in a
+browser: the frame whose context it is."
+  id name default-p unique-id frame-id)
 
 (defclass cdp-connection (session-connection)
   ((url :initarg :url :reader cdp-connection-url)
+   (browser-pid :initarg :browser-pid :initform nil :reader connection-browser-pid
+                :documentation "Pid of the browser, when the session came through its endpoint.")
    (websocket :initform nil :accessor connection-websocket)
    (send-lock :initform (bt2:make-lock :name "cdp send") :reader connection-send-lock)
    (cv :initform (bt2:make-condition-variable :name "cdp state") :reader connection-cv)

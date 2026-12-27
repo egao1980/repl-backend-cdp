@@ -149,6 +149,17 @@ REPL-REMOTE-ERROR."
         (jget reply "result")
         (jget reply "result" "value"))))
 
+(defun page-name (conn)
+  "The name of a page's own context, which the browser leaves empty: the page's
+URL without query, fragment and data, or NIL."
+  (let ((url (handler-case (jget (cdp-call conn "Target.getTargetInfo") "targetInfo" "url")
+               (repl-remote-error () nil))))
+    (and url
+         (subseq url 0 (position-if (if (alexandria:starts-with-subseq "data:" url)
+                                        (lambda (char) (char= char #\,))
+                                        (lambda (char) (find char "?#")))
+                                    url)))))
+
 ;;; Contexts
 
 (defun resolve-context (conn designator)
@@ -158,19 +169,34 @@ REPL-REMOTE-ERROR."
       (null nil)
       (integer designator)
       (string
-       (let ((found (with-state (conn)
-                      (find-if (lambda (c) (or (equal (context-name c) designator)
-                                               (equal (context-unique-id c) designator)
-                                               (equal (princ-to-string (context-id c)) designator)))
-                               (connection-contexts conn)))))
+       (let ((found (or (with-state (conn)
+                          (find-if (lambda (c) (or (equal (context-name c) designator)
+                                                   (equal (context-unique-id c) designator)
+                                                   (equal (princ-to-string (context-id c)) designator)))
+                                   (connection-contexts conn)))
+                        ;; what REPL-CONNECTION-INFO calls a page's own context
+                        (let ((main (main-context conn)))
+                          (and main
+                               (context-frame-id main)
+                               (equal (page-name conn) designator)
+                               main)))))
          (unless found
            (error 'repl-remote-error :reason (format nil "no execution context ~S" designator)))
          (context-id found))))))
 
 (defun main-context (conn)
+  "The context calls without :CONTEXT run in. Every frame of a page has a default
+one; the page's own is that of the frame its endpoint is named after."
   (with-state (conn)
-    (or (find-if #'context-default-p (connection-contexts conn))
-        (first (last (connection-contexts conn))))))
+    (let ((contexts (connection-contexts conn))
+          (url (cdp-connection-url conn)))
+      (or (find-if (lambda (c)
+                     (and (context-default-p c)
+                          (context-frame-id c)
+                          (alexandria:ends-with-subseq (context-frame-id c) url)))
+                   contexts)
+          (find-if #'context-default-p contexts)
+          (first (last contexts))))))
 
 ;;; Starting and finishing runs
 
@@ -460,7 +486,7 @@ is only resumed.
          ;; a context told twice is still one context
          (setf (connection-contexts conn)
                (cons (make-context (jget c "id") (jget c "name") (and (jget c "auxData" "isDefault") t)
-                                   (jget c "uniqueId"))
+                                   (jget c "uniqueId") (jget c "auxData" "frameId"))
                      (remove (jget c "id") (connection-contexts conn) :key #'context-id))))))
     ("Runtime.executionContextDestroyed" (handle-context-destroyed conn (jget params "executionContextId")))
     ("Runtime.executionContextsCleared"
